@@ -2759,6 +2759,111 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "GET" && url.pathname === "/api/onboarding/status") {
+      const projects = parseActiveProjects(readText(path.join(BRAIN_ROOT, "active-projects.md")));
+      const connectScript = path.join(BRAIN_ROOT, "hub-mcp", "connect.mjs");
+      let connectStatus = null;
+      if (fs.existsSync(connectScript)) {
+        try {
+          const out = execFileSync(process.execPath, [connectScript, "--status", "--json"], {
+            cwd: BRAIN_ROOT,
+            encoding: "utf8",
+            windowsHide: true,
+            timeout: 5000,
+          });
+          connectStatus = JSON.parse(out);
+        } catch {}
+      }
+      const commDir = path.join(BRAIN_ROOT, "knowledge", "community");
+      let communityFiles = 0;
+      try {
+        if (fs.existsSync(commDir)) {
+          communityFiles = fs.readdirSync(commDir).filter((f) => f.toLowerCase().endsWith(".md")).length;
+        }
+      } catch {}
+      sendJson(res, 200, {
+        ok: true,
+        needsOnboarding: projects.length === 0,
+        projectsCount: projects.length,
+        communityFiles,
+        connectStatus,
+      });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/onboarding/add-project") {
+      const body = await parseBody(req);
+      const project = String(body.project || "").replace(/\|/g, "-").trim();
+      const rawPath = String(body.path || "").trim();
+      const stack = String(body.stack || "Workspace").replace(/\|/g, "-").trim();
+      const notes = String(body.notes || "-").replace(/\|/g, "-").trim();
+      if (!project || !rawPath) {
+        sendJson(res, 400, { error: "project and path are required" });
+        return;
+      }
+      const resolvedPath = expandHome(rawPath);
+      if (!fs.existsSync(resolvedPath)) {
+        sendJson(res, 400, { error: `Path does not exist on disk: ${resolvedPath}` });
+        return;
+      }
+      const apPath = path.join(BRAIN_ROOT, "active-projects.md");
+      let existing = readText(apPath);
+      if (!existing.trim()) {
+        existing = "# Active Projects\n\n| Project | Path | Stack | Notes |\n| :--- | :--- | :--- | :--- |\n";
+        fs.writeFileSync(apPath, existing, "utf8");
+      }
+      const row = `| ${project} | \`${rawPath}\` | ${stack} | ${notes} |\n`;
+      const prefix = existing.endsWith("\n") ? "" : "\n";
+      fs.appendFileSync(apPath, prefix + row, "utf8");
+      telemetryCache.ts = 0;
+      logActivity({
+        category: "control-plane",
+        action: "project_added",
+        project,
+        agent: "founder",
+        status: "ok",
+        summary: `Added project '${project}' (${rawPath}) via Setup Wizard`,
+      });
+      sendJson(res, 200, { ok: true, project, path: rawPath, stack });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/onboarding/connect-agents") {
+      const body = await parseBody(req);
+      const dryRun = body.dryRun !== false;
+      const connectScript = path.join(BRAIN_ROOT, "hub-mcp", "connect.mjs");
+      if (!fs.existsSync(connectScript)) {
+        sendJson(res, 404, { error: "hub-mcp/connect.mjs not found" });
+        return;
+      }
+      const args = [connectScript, "--json"];
+      if (dryRun) args.push("--dry-run");
+      if (body.noCli) args.push("--no-cli");
+      try {
+        const out = execFileSync(process.execPath, args, {
+          cwd: BRAIN_ROOT,
+          encoding: "utf8",
+          windowsHide: true,
+          timeout: 15000,
+        });
+        const parsed = JSON.parse(out);
+        if (!dryRun) {
+          logActivity({
+            category: "mcp",
+            action: "agents_autoconnected",
+            project: "Brain v2",
+            agent: "founder",
+            status: "ok",
+            summary: "Connected hub-mcp across installed coding agents via Setup Wizard",
+          });
+        }
+        sendJson(res, 200, { ok: true, dryRun, result: parsed });
+      } catch (err) {
+        sendJson(res, 500, { error: err.stderr || err.message || "connect.mjs failed" });
+      }
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/api/worktrees") {
       const project = String(url.searchParams.get("project") || "").trim();
       const id = String(url.searchParams.get("id") || "").trim();

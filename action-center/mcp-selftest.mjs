@@ -1038,6 +1038,44 @@ async function testBundleAAndDistillPreview() {
       headers: authHeaders,
     });
     assert.equal(wtAfter.json.worktrees.length, 0);
+
+    // Phase 2: Onboarding Setup Wizard APIs
+    const onbStatus = await rawHttpRequest({
+      port,
+      method: "GET",
+      reqPath: "/api/onboarding/status",
+      headers: authHeaders,
+    });
+    assert.equal(onbStatus.status, 200);
+    assert.equal(onbStatus.json.projectsCount, 1);
+
+    // Reject non-existent path
+    const badProj = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/api/onboarding/add-project",
+      headers: authHeaders,
+      body: { project: "Ghost", path: path.join(tmpBrain, "does-not-exist-xyz") },
+    });
+    assert.equal(badProj.status, 400);
+
+    // Add valid project -> appends to active-projects.md
+    const addedProj = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/api/onboarding/add-project",
+      headers: authHeaders,
+      body: { project: "Wizard Added", path: tmpBrain, stack: "Node 24" },
+    });
+    assert.equal(addedProj.status, 200);
+    assert.equal(addedProj.json.ok, true);
+    const onbAfter = await rawHttpRequest({
+      port,
+      method: "GET",
+      reqPath: "/api/onboarding/status",
+      headers: authHeaders,
+    });
+    assert.equal(onbAfter.json.projectsCount, 2);
   } finally {
     proc.kill();
     await new Promise((r) => setTimeout(r, 250));

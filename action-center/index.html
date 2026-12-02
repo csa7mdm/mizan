@@ -250,6 +250,7 @@
           <option value="rooms" disabled>Plugin: Team Rooms (Pro)</option>
         </select>
         <button id="btnLaunchTop" class="gold" onclick="openMissionModal()">+ Launch Worker</button>
+        <button id="btnSetupTop" onclick="openSetupWizard()">Setup</button>
         <button id="btnSecTop" onclick="openSecurityModal()">Security &amp; Mobile</button>
         <button id="btnRefreshTop" onclick="refreshState()">Refresh</button>
       </div>
@@ -310,6 +311,41 @@
       <div class="modal-actions">
         <button onclick="closeModal('securityModal')">Close</button>
         <button class="primary" onclick="saveWebhook()">Save Webhook</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- First-Run Onboarding / Setup Wizard Modal -->
+  <div class="modal-bg" id="setupModal">
+    <div class="modal" style="max-width:560px">
+      <h3 style="margin-bottom:4px">Mizan Setup Wizard</h3>
+      <div id="setupStatusBar" style="font-size:12px;color:var(--muted);margin-bottom:10px">Loading environment status...</div>
+
+      <div class="phase-box" style="margin-bottom:10px">
+        <div class="phase-head"><span>1. Add a Project Workspace</span><span class="badge b-blue">active-projects.md</span></div>
+        <div class="modal-fields" style="margin-top:6px">
+          <input id="wizProjName" dir="auto" placeholder="Project Name (e.g. My App)" />
+          <input id="wizProjPath" dir="ltr" placeholder="Local Folder Path (e.g. C:\dev\my-app or ~/dev/my-app)" />
+          <input id="wizProjStack" dir="auto" placeholder="Stack (e.g. Next.js / Node 24 / Python)" />
+        </div>
+        <div style="margin-top:8px;display:flex;gap:8px;align-items:center">
+          <button class="primary" onclick="wizAddProject()">+ Add Project</button>
+          <span id="wizProjMsg" style="font-size:11.5px;color:var(--muted)"></span>
+        </div>
+      </div>
+
+      <div class="phase-box">
+        <div class="phase-head"><span>2. Auto-Connect Local Agents (hub-mcp)</span><span class="badge b-green">Zero-Dep</span></div>
+        <div style="font-size:11.5px;color:var(--muted);margin:6px 0">Wire Claude Code, OpenCode, Codex, and Cursor to Mizan's 4-tool SQLite FTS5 hub automatically.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button onclick="wizConnectAgents(true)">Dry-Run Preview</button>
+          <button class="gold" onclick="wizConnectAgents(false)">Auto-Connect All</button>
+        </div>
+        <pre id="wizConnectOut" class="log-box" style="max-height:130px;overflow:auto;margin-top:8px;display:none"></pre>
+      </div>
+
+      <div class="modal-actions">
+        <button onclick="localStorage.setItem('mizan_wizard_dismissed','1');closeModal('setupModal')">Done</button>
       </div>
     </div>
   </div>
@@ -942,6 +978,60 @@
       await refreshState();
     }
 
+    async function openSetupWizard() {
+      document.getElementById("setupModal").classList.add("open");
+      const bar = document.getElementById("setupStatusBar");
+      bar.textContent = "Checking projects & installed coding agents...";
+      try {
+        const st = await api("/api/onboarding/status");
+        const linked = (st.connectStatus?.agents || []).filter((a) => a.connected).length;
+        bar.innerHTML = `Projects: <strong>${st.projectsCount}</strong> &middot; Connected Agents: <strong>${linked}</strong> &middot; Community Feeds: <strong>${st.communityFiles}</strong>`;
+      } catch (err) {
+        bar.textContent = "Could not load status: " + err.message;
+      }
+    }
+
+    async function wizAddProject() {
+      const project = (document.getElementById("wizProjName")?.value || "").trim();
+      const projPath = (document.getElementById("wizProjPath")?.value || "").trim();
+      const stack = (document.getElementById("wizProjStack")?.value || "Workspace").trim();
+      const msg = document.getElementById("wizProjMsg");
+      if (!project || !projPath) {
+        msg.textContent = "Enter project name and path.";
+        return;
+      }
+      msg.textContent = "Adding...";
+      try {
+        await api("/api/onboarding/add-project", {
+          method: "POST",
+          body: JSON.stringify({ project, path: projPath, stack }),
+        });
+        msg.textContent = `Added '${project}'!`;
+        document.getElementById("wizProjName").value = "";
+        document.getElementById("wizProjPath").value = "";
+        await refreshState(false);
+        await openSetupWizard();
+      } catch (err) {
+        msg.textContent = "Error: " + err.message;
+      }
+    }
+
+    async function wizConnectAgents(dryRun) {
+      const out = document.getElementById("wizConnectOut");
+      out.style.display = "block";
+      out.textContent = dryRun ? "Running dry-run preview..." : "Connecting installed coding agents...";
+      try {
+        const res = await api("/api/onboarding/connect-agents", {
+          method: "POST",
+          body: JSON.stringify({ dryRun }),
+        });
+        out.textContent = JSON.stringify(res.result, null, 2);
+        if (!dryRun) await openSetupWizard();
+      } catch (err) {
+        out.textContent = "Error: " + err.message;
+      }
+    }
+
     // === Layout Plugin: Aperture Mix ===
     registerLayout("aperture", function renderAperture(state) {
       const projects = state.projects || [];
@@ -1419,6 +1509,7 @@
       document.getElementById("appMount").innerHTML = renderer(STATE);
     }
 
+    let WIZARD_AUTO_CHECKED = false;
     async function refreshState(isAutoPoll = false) {
       try {
         STATE = await api("/api/state");
@@ -1427,6 +1518,12 @@
         const isTyping = isAutoPoll && ae && mount && mount.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName);
         if (!isTyping) render();
         refreshSelectedLog();
+        if (!WIZARD_AUTO_CHECKED) {
+          WIZARD_AUTO_CHECKED = true;
+          if ((STATE.projects || []).length === 0 && !localStorage.getItem("mizan_wizard_dismissed")) {
+            openSetupWizard();
+          }
+        }
       } catch {}
     }
 
