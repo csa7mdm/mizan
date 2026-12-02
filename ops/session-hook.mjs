@@ -33,9 +33,17 @@ function writeJsonAtomic(filePath, obj) {
   fs.renameSync(tmp, filePath);
 }
 
+function normalizePathKey(p) {
+  const s = String(p || "").trim();
+  if (!s) return "";
+  const isWinAbs = /^[A-Za-z]:[\\/]/.test(s);
+  const raw = isWinAbs ? s : path.resolve(s);
+  return raw.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
 function resolveProjectName(cwd) {
   if (!cwd) return "Brain v2";
-  const normCwd = path.resolve(cwd).toLowerCase();
+  const normCwd = normalizePathKey(cwd);
   const md = safeRead(path.join(BRAIN_ROOT, "active-projects.md"));
   let best = null;
   let bestLen = -1;
@@ -46,15 +54,15 @@ function resolveProjectName(cwd) {
     if (cols.length < 2 || cols[0].toLowerCase() === "project" || cols[0].startsWith("---")) continue;
     const projPath = cols[1].replace(/^`|`$/g, "").trim();
     if (!projPath) continue;
-    const normProj = path.resolve(projPath).toLowerCase();
-    if (normCwd === normProj || normCwd.startsWith(normProj + path.sep)) {
+    const normProj = normalizePathKey(projPath);
+    if (normCwd === normProj || normCwd.startsWith(normProj + "/")) {
       if (normProj.length > bestLen) {
         best = cols[0];
         bestLen = normProj.length;
       }
     }
   }
-  return best || path.basename(cwd) || "Workspace";
+  return best || path.basename(cwd.replace(/\\/g, "/")) || "Workspace";
 }
 
 function classifyEvent(payload) {
