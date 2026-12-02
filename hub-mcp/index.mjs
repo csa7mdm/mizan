@@ -17,7 +17,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const BRAIN_ROOT = process.env.BRAIN_ROOT || path.resolve(__dirname, "..");
 const OPS_DIR = path.join(BRAIN_ROOT, "ops");
-const SHARED_DIR = process.env.BRAIN_SHARED_COMPONENTS_DIR || "~/shared-components";
+const SHARED_DIR = process.env.BRAIN_SHARED_COMPONENTS_DIR || "E:\\workspace\\shared-components";
 const SERVER_INFO = { name: "brain-v2-hub-mcp", version: "1.0.0" };
 const PROTOCOL_VERSION = "2024-11-05";
 
@@ -45,11 +45,27 @@ function safeStatMtime(p) {
   }
 }
 
+function listKnowledgeFiles() {
+  const kbDir = path.join(BRAIN_ROOT, "knowledge");
+  try {
+    if (!fs.existsSync(kbDir)) return [];
+    return fs
+      .readdirSync(kbDir)
+      .filter((f) => f.toLowerCase().endsWith(".md"))
+      .sort()
+      .map((f) => path.join(kbDir, f));
+  } catch {
+    return [];
+  }
+}
+
 function ensureIndexFresh() {
   const lessonsPath = path.join(BRAIN_ROOT, "LESSONS.md");
   const archivePath = path.join(BRAIN_ROOT, "LESSONS-ARCHIVE.md");
   const catalogPath = path.join(SHARED_DIR, "CATALOG.md");
-  const sig = `${safeStatMtime(lessonsPath)}:${safeStatMtime(archivePath)}:${safeStatMtime(catalogPath)}`;
+  const kbFiles = listKnowledgeFiles();
+  const kbSig = kbFiles.map((p) => `${path.basename(p)}@${safeStatMtime(p)}`).join(",");
+  const sig = `${safeStatMtime(lessonsPath)}:${safeStatMtime(archivePath)}:${safeStatMtime(catalogPath)}:${kbSig}`;
   if (sig === lastIndexSig) return;
   lastIndexSig = sig;
 
@@ -59,6 +75,18 @@ function ensureIndexFresh() {
     for (const line of safeRead(filePath).split(/\r?\n/)) {
       const m = line.trim().match(/^-\s+\[([^\]]+)\]\s+(.+)$/);
       if (m) insLesson.run(src, m[1], m[2]);
+    }
+  }
+  for (const kbPath of kbFiles) {
+    const src = `kb:${path.basename(kbPath, ".md").toLowerCase()}`;
+    let section = "General";
+    for (const line of safeRead(kbPath).split(/\r?\n/)) {
+      const t = line.trim();
+      if (t.startsWith("#")) {
+        section = t.replace(/^#+\s*/, "");
+      } else if (t.startsWith("- ")) {
+        insLesson.run(src, section, t.slice(2).trim());
+      }
     }
   }
 
@@ -183,7 +211,7 @@ function logDecision(args) {
 const TOOLS = [
   {
     name: "brain_search_lessons",
-    description: "Search Brain v2 active and archived lessons (FTS5) before starting a risky task.",
+    description: "Search Brain v2 lessons + knowledge/ playbooks (browser, mobile ADB/Wi-Fi/iOS, token-optimal patterns) via FTS5 before starting a risky task.",
     inputSchema: {
       type: "object",
       properties: {

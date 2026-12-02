@@ -41,6 +41,10 @@ try {
   const lData = JSON.parse(lRes.result.content[0].text);
   assert.ok(lData.count >= 1, "Expected at least 1 lesson hit");
 
+  const kbRes = await call("tools/call", { name: "brain_search_lessons", arguments: { query: "adb wireless debugging", limit: 5 } });
+  const kbData = JSON.parse(kbRes.result.content[0].text);
+  assert.ok(kbData.hits.some((h) => String(h.source).startsWith("kb:")), "Expected FTS5 hit from knowledge/ playbooks");
+
   const cRes = await call("tools/call", { name: "brain_search_components", arguments: { query: "dotnet", limit: 3 } });
   const cData = JSON.parse(cRes.result.content[0].text);
   assert.ok(Array.isArray(cData.hits), "Expected hits array from components search");

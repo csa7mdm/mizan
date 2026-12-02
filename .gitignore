@@ -11,3 +11,6 @@ ops/*.sqlite*
 ops/health-snapshot.json
 07-WEEKLY-OS-HEALTH.md
 _scratch/
+ops/ACTIVITY-LOG.jsonl
+ops/ARENA-HISTORY.json
+ops/boards/

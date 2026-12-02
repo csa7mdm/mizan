@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 function expandHome(p) {
@@ -15,11 +15,15 @@ function expandHome(p) {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const BRAIN_ROOT = path.resolve(__dirname, "..");
+const BRAIN_ROOT = process.env.BRAIN_ROOT ? path.resolve(process.env.BRAIN_ROOT) : path.resolve(__dirname, "..");
 const OPS_DIR = path.join(BRAIN_ROOT, "ops");
 const TAILSCALE_MODE = process.env.BRAIN_AC_TAILSCALE === "1";
 const HOST = TAILSCALE_MODE ? "0.0.0.0" : "127.0.0.1";
-const PORT = Number(process.env.BRAIN_AC_PORT || 4321);
+const PORT = process.env.BRAIN_AC_PORT !== undefined ? Number(process.env.BRAIN_AC_PORT) : 4321;
+const EXTRA_ALLOWED_HOSTS = String(process.env.BRAIN_AC_ALLOWED_HOSTS || "")
+  .split(",")
+  .map((s) => s.trim().toLowerCase())
+  .filter(Boolean);
 
 function loadOrCreateToken() {
   const tokenPath = path.join(OPS_DIR, ".ac-token");
@@ -54,15 +58,37 @@ function detectTailscaleIp() {
   return null;
 }
 
-function isAllowedHostname(hostname) {
+function matchesExtraHost(h) {
+  return EXTRA_ALLOWED_HOSTS.some((pattern) =>
+    pattern.startsWith(".") ? h.endsWith(pattern) || h === pattern.slice(1) : h === pattern
+  );
+}
+
+function isAllowedHostname(hostname, { allowTunnel = false } = {}) {
   const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
   if (h === "127.0.0.1" || h === "localhost" || h === "::1") return true;
   if (isTailscaleIpv4(h)) return true;
   if (h.endsWith(".ts.net")) return true;
+  if (matchesExtraHost(h)) return true;
+  if (allowTunnel && h.endsWith(".trycloudflare.com")) return true;
   return false;
 }
 
-function checkHostAndOrigin(req) {
+function isAllowedMcpOrigin(hostname) {
+  const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (isAllowedHostname(h, { allowTunnel: true })) return true;
+  return (
+    h === "chatgpt.com" ||
+    h === "chat.openai.com" ||
+    h.endsWith(".openai.com") ||
+    h === "claude.ai" ||
+    h.endsWith(".claude.ai") ||
+    h.endsWith(".anthropic.com")
+  );
+}
+
+function checkHostAndOrigin(req, pathname = "/") {
+  const isMcp = pathname === "/mcp";
   const rawHost = req.headers.host;
   if (!rawHost) return { ok: false, reason: "Missing Host header" };
   let hostName = "";
@@ -71,14 +97,15 @@ function checkHostAndOrigin(req) {
   } catch {
     return { ok: false, reason: "Malformed Host header" };
   }
-  if (!isAllowedHostname(hostName)) {
+  if (!isAllowedHostname(hostName, { allowTunnel: isMcp })) {
     return { ok: false, reason: `Blocked Host '${hostName}' (DNS rebinding protection)` };
   }
   const rawOrigin = req.headers.origin;
   if (rawOrigin) {
     try {
       const originHost = new URL(rawOrigin).hostname;
-      if (!isAllowedHostname(originHost)) {
+      const okOrigin = isMcp ? isAllowedMcpOrigin(originHost) : isAllowedHostname(originHost);
+      if (!okOrigin) {
         return { ok: false, reason: `Blocked Origin '${originHost}' (CSRF protection)` };
       }
     } catch {
@@ -100,8 +127,687 @@ function isAuthorized(req) {
 const VALID_QUOTA = new Set(["green", "yellow-conserve", "red-exhausted"]);
 const VALID_TASK_STATUS = new Set(["pending", "in_progress", "done", "blocked", "skipped"]);
 const VALID_ACTION_TYPE = new Set(["NOTE", "PAUSE", "REDIRECT", "SHIFT_MODEL", "BROADCAST"]);
+const TELEMETRY_PATH = path.join(OPS_DIR, ".founder-telemetry.jsonl");
+const ACTIVITY_LOG_PATH = path.join(OPS_DIR, "ACTIVITY-LOG.jsonl");
+const VALID_ACTIVITY_CATEGORY = new Set(["control-plane", "browser", "mobile-android", "mobile-ios", "arena", "mcp", "decision", "worker", "system"]);
+const MISSION_LOGS_DIR = path.join(OPS_DIR, ".mission-logs");
+const BOARDS_DIR = path.join(OPS_DIR, "boards");
+const ARENA_HISTORY_PATH = path.join(OPS_DIR, "ARENA-HISTORY.json");
+const STALL_THRESHOLD_MS = Math.max(200, Number(process.env.BRAIN_AC_STALL_MS || 4 * 60 * 1000));
+const ACTIVE_WORKERS = new Map(); // workerId -> { id, pid, personaId, personaName, cliRunner, project, status, startedAt, lastOutputAt, lastSnippet, blockerReason, stallNotified, exitCode, logFile, proc }
+const ARENA_RUNS = new Map(); // runId -> { id, prompt, project, createdAt, models: { [id]: { status, text, latencyMs, startedAt, error } }, clients: Set<res> }
+const NOTIFIED_STALLS = new Set();
+const DISMISSED_DISCOVERED = new Map(); // id -> mtimeMs
+let discoveryCache = { ts: 0, sessions: [] };
+
+function readHeadAndTail(filePath, headBytes = 4096, tailBytes = 24576) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const size = fs.fstatSync(fd).size;
+    const hLen = Math.min(size, headBytes);
+    const hBuf = Buffer.alloc(hLen);
+    fs.readSync(fd, hBuf, 0, hLen, 0);
+    const tLen = Math.min(size, tailBytes);
+    const tBuf = Buffer.alloc(tLen);
+    fs.readSync(fd, tBuf, 0, tLen, Math.max(0, size - tLen));
+    return { head: hBuf.toString("utf8"), tail: tBuf.toString("utf8") };
+  } catch {
+    return { head: "", tail: "" };
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function matchProjectFromText(text, projects) {
+  const hay = String(text || "").toLowerCase().replace(/\\/g, "/");
+  let best = null;
+  let bestScore = 0;
+  for (const pr of projects || []) {
+    const normPath = String(pr.path || "").toLowerCase().replace(/\\/g, "/");
+    const base = normPath.split("/").filter(Boolean).pop() || "";
+    const slug = normPath.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    if (normPath && hay.includes(normPath) && normPath.length > bestScore) {
+      best = pr.project;
+      bestScore = normPath.length;
+    } else if (base && base.length >= 4 && hay.includes(base) && base.length > bestScore) {
+      best = pr.project;
+      bestScore = base.length;
+    } else if (slug && slug.length >= 6 && hay.includes(slug) && slug.length > bestScore) {
+      best = pr.project;
+      bestScore = slug.length;
+    }
+  }
+  return best;
+}
+
+function discoverAntigravitySessions(projects, cutoffMs) {
+  const agyRoot = process.env.BRAIN_AC_AGY_BRAIN_DIR
+    ? path.resolve(process.env.BRAIN_AC_AGY_BRAIN_DIR)
+    : process.env.BRAIN_ROOT
+    ? null // isolated test mode unless explicitly set
+    : path.join(os.homedir(), ".gemini", "antigravity", "brain");
+  if (!agyRoot || !fs.existsSync(agyRoot)) return [];
+
+  const candidates = [];
+  try {
+    for (const d of fs.readdirSync(agyRoot, { withFileTypes: true })) {
+      if (!d.isDirectory()) continue;
+      const tPath = path.join(agyRoot, d.name, ".system_generated", "logs", "transcript.jsonl");
+      try {
+        const st = fs.statSync(tPath);
+        if (st.mtimeMs >= cutoffMs) candidates.push({ id: d.name, path: tPath, mtimeMs: st.mtimeMs });
+      } catch {}
+    }
+  } catch {
+    return [];
+  }
+
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const out = [];
+  for (const c of candidates.slice(0, 12)) {
+    const { head, tail } = readHeadAndTail(c.path);
+    const project = matchProjectFromText(head + "\n" + tail, projects);
+    if (!project) continue;
+
+    const lines = tail.split(/\r?\n/).filter((l) => l.trim().startsWith("{"));
+    let lastModelText = "";
+    let lastTool = null;
+    let lastEvent = "";
+    let isRunning = Date.now() - c.mtimeMs < 20_000;
+    let isWaiting = false;
+    let isError = false;
+
+    for (const line of lines.slice(-20)) {
+      try {
+        const step = JSON.parse(line);
+        lastEvent = step.type || lastEvent;
+        if (step.status === "RUNNING" || step.status === "PENDING") isRunning = true;
+        if (step.status === "ERROR") isError = true;
+        if (step.type === "ASK_QUESTION" || step.type === "NOTIFY_USER") {
+          isWaiting = true;
+          isRunning = false;
+        }
+        if (step.source === "USER" || step.type === "USER_INPUT") {
+          isWaiting = false;
+          isError = false;
+        }
+        if (step.source === "MODEL" && typeof step.content === "string") {
+          const clean = step.content.replace(/\s+/g, " ").trim();
+          if (clean && !clean.startsWith("Created At:")) lastModelText = clean;
+          const toolMatch = clean.match(/\b(run_command|edit_file|write_file|read_file|ask_question|invoke_subagent)\b/);
+          if (toolMatch) lastTool = toolMatch[1];
+        }
+      } catch {}
+    }
+
+    if (!isRunning && /[?؟]\s*$/.test(lastModelText)) {
+      isWaiting = true;
+    }
+
+    const sessId = `AGY-${c.id.slice(0, 8)}`;
+    const dismissedAt = DISMISSED_DISCOVERED.get(sessId);
+    const suppressed = dismissedAt && dismissedAt >= c.mtimeMs;
+    const status = suppressed
+      ? "idle"
+      : isError
+      ? "blocked"
+      : isWaiting
+      ? "waiting_input"
+      : isRunning
+      ? "running"
+      : "idle";
+
+    out.push({
+      id: sessId,
+      project,
+      agentId: "antigravity",
+      role: `Antigravity (${c.id.slice(0, 6)})`,
+      status,
+      currentTask: (lastModelText || `Active conversation ${c.id.slice(0, 8)}`).slice(0, 140),
+      blockerReason: status === "waiting_input" || status === "blocked" ? (lastModelText || "Waiting for founder input").slice(0, 160) : null,
+      lastTool,
+      lastEvent,
+      branch: "live-agy",
+      updatedAt: new Date(c.mtimeMs).toISOString(),
+      _discoveredMtime: c.mtimeMs,
+    });
+  }
+  return out;
+}
+
+function discoverClaudeCodeSessions(projects, cutoffMs) {
+  const ccRoot = process.env.BRAIN_AC_CC_PROJECTS_DIR
+    ? path.resolve(process.env.BRAIN_AC_CC_PROJECTS_DIR)
+    : process.env.BRAIN_ROOT
+    ? null
+    : path.join(os.homedir(), ".claude", "projects");
+  if (!ccRoot || !fs.existsSync(ccRoot)) return [];
+
+  const candidates = [];
+  try {
+    for (const d of fs.readdirSync(ccRoot, { withFileTypes: true })) {
+      if (!d.isDirectory()) continue;
+      const dirPath = path.join(ccRoot, d.name);
+      for (const f of fs.readdirSync(dirPath)) {
+        if (!f.endsWith(".jsonl")) continue;
+        const fp = path.join(dirPath, f);
+        try {
+          const st = fs.statSync(fp);
+          if (st.mtimeMs >= cutoffMs) candidates.push({ slug: d.name, file: f, path: fp, mtimeMs: st.mtimeMs });
+        } catch {}
+      }
+    }
+  } catch {
+    return [];
+  }
+
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const out = [];
+  for (const c of candidates.slice(0, 12)) {
+    const { head, tail } = readHeadAndTail(c.path);
+    const lines = tail.split(/\r?\n/).filter((l) => l.trim().startsWith("{"));
+    let cwd = "";
+    let lastTool = null;
+    let lastText = "";
+    let pendingToolUse = false;
+    let lastEvent = "";
+
+    for (const line of lines.slice(-25)) {
+      try {
+        const row = JSON.parse(line);
+        if (row.cwd) cwd = row.cwd;
+        if (row.type) lastEvent = row.type;
+        if (row.type === "assistant" && Array.isArray(row.message?.content)) {
+          for (const blk of row.message.content) {
+            if (blk.type === "tool_use") {
+              lastTool = blk.name || lastTool;
+              pendingToolUse = true;
+            } else if (blk.type === "text" && blk.text) {
+              lastText = blk.text.replace(/\s+/g, " ").trim();
+            }
+          }
+        } else if (row.type === "user" && Array.isArray(row.message?.content)) {
+          if (row.message.content.some((b) => b.type === "tool_result")) pendingToolUse = false;
+        }
+      } catch {}
+    }
+
+    const project = matchProjectFromText(cwd + "\n" + c.slug + "\n" + head, projects);
+    if (!project) continue;
+
+    const ageMs = Date.now() - c.mtimeMs;
+    const isRunning = ageMs < 20_000;
+    const isWaiting = !isRunning && (pendingToolUse || /[?؟]\s*$/.test(lastText));
+    const sessId = `CC-${c.file.replace(/\.jsonl$/, "").slice(0, 8)}`;
+    const dismissedAt = DISMISSED_DISCOVERED.get(sessId);
+    const suppressed = dismissedAt && dismissedAt >= c.mtimeMs;
+    const status = suppressed ? "idle" : isWaiting ? "waiting_input" : isRunning ? "running" : "idle";
+
+    out.push({
+      id: sessId,
+      project,
+      agentId: "claude-code",
+      role: `Claude Code (${c.file.slice(0, 6)})`,
+      status,
+      currentTask: (lastText || (lastTool ? `Tool: ${lastTool}` : `Session ${sessId}`)).slice(0, 140),
+      blockerReason: status === "waiting_input"
+        ? (pendingToolUse ? `Waiting on tool (${lastTool || "permission"}): ${lastText}` : lastText || "Waiting for user input").slice(0, 160)
+        : null,
+      lastTool,
+      lastEvent,
+      branch: "live-cc",
+      updatedAt: new Date(c.mtimeMs).toISOString(),
+      _discoveredMtime: c.mtimeMs,
+    });
+  }
+  return out;
+}
+
+function discoverLiveSessions(projects) {
+  const now = Date.now();
+  if (discoveryCache.ts && now - discoveryCache.ts < 4000) return discoveryCache.sessions;
+  const cutoffMs = now - 6 * 3600 * 1000; // last 6 hours
+  const sessions = [
+    ...discoverAntigravitySessions(projects, cutoffMs),
+    ...discoverClaudeCodeSessions(projects, cutoffMs),
+  ];
+  discoveryCache = { ts: now, sessions };
+  return sessions;
+}
+
+function mergeSessions(stored, discovered) {
+  const byId = new Map();
+  for (const s of stored || []) byId.set(s.id, s);
+  for (const d of discovered || []) {
+    const existing = byId.get(d.id);
+    if (!existing || Date.parse(d.updatedAt) >= Date.parse(existing.updatedAt || 0)) {
+      byId.set(d.id, d);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => Date.parse(b.updatedAt || 0) - Date.parse(a.updatedAt || 0));
+}
+
+function slugifyProject(name) {
+  return String(name || "default")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "") || "default";
+}
+
+function getProjectBoardPath(projectName, projectPath = "") {
+  if (projectPath) {
+    const localBoard = path.join(projectPath, "EXECUTION-BOARD.json");
+    if (fs.existsSync(localBoard)) return localBoard;
+  }
+  return path.join(BOARDS_DIR, `${slugifyProject(projectName)}.json`);
+}
+
+function loadProjectBoard(projectName, projectPath = "") {
+  const boardPath = getProjectBoardPath(projectName, projectPath);
+  const existing = readJson(boardPath, null);
+  if (existing && Array.isArray(existing.phases)) {
+    return { boardPath, board: existing };
+  }
+  // Default clean active-only board for any project without one yet
+  const fresh = {
+    project: projectName,
+    updatedAt: new Date().toISOString(),
+    phases: [
+      {
+        id: "active-sprint",
+        name: "Active Sprint",
+        status: "in_progress",
+        tasks: [],
+      },
+    ],
+  };
+  return { boardPath, board: fresh };
+}
+
+function loadAllProjectBoards(projects) {
+  const result = {};
+  for (const pr of projects || []) {
+    const { board } = loadProjectBoard(pr.project, pr.path);
+    result[pr.project] = board;
+  }
+  return result;
+}
+
+function killProcessTree(proc) {
+  if (!proc) return;
+  try {
+    if (process.platform === "win32" && proc.pid) {
+      spawn("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    } else {
+      proc.kill("SIGTERM");
+    }
+  } catch {}
+}
+
+function sendOptionalPushAlert(title, body) {
+  const url = readText(path.join(OPS_DIR, ".notify-webhook")).trim();
+  if (!url || !/^https:\/\//i.test(url)) return;
+  try {
+    fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain; charset=utf-8", Title: title },
+      body,
+    }).catch(() => {});
+  } catch {}
+}
+
+function runStallWatchdog() {
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const sessPath = path.join(OPS_DIR, "LIVE-SESSIONS.json");
+  const sessData = readJson(sessPath, { sessions: [] });
+  let dirty = false;
+
+  for (const w of ACTIVE_WORKERS.values()) {
+    if (w.status === "running" && now - (w.lastOutputAt || now) >= STALL_THRESHOLD_MS) {
+      const silentSec = Math.round((now - (w.lastOutputAt || now)) / 1000);
+      w.status = "stalled";
+      w.blockerReason = `No log output for ${silentSec}s${w.lastSnippet ? ` | Last: ${w.lastSnippet}` : ""}`;
+      const match = (sessData.sessions || []).find((s) => s.id === w.id);
+      if (match) {
+        match.status = "stalled";
+        match.blockerReason = w.blockerReason;
+        match.updatedAt = nowIso;
+        dirty = true;
+      }
+      if (!w.stallNotified) {
+        w.stallNotified = true;
+        sendOptionalPushAlert(
+          `Brain v2 Worker STALLED: ${w.project}`,
+          `[${w.personaName}] ${w.blockerReason}`
+        );
+      }
+    }
+  }
+
+  for (const s of sessData.sessions || []) {
+    if (s.status !== "running") continue;
+    const worker = ACTIVE_WORKERS.get(s.id);
+    if (worker && worker.status === "running") continue;
+    const updatedMs = Date.parse(s.updatedAt || "");
+    if (!Number.isFinite(updatedMs)) continue;
+    if (now - updatedMs >= STALL_THRESHOLD_MS) {
+      const silentSec = Math.round((now - updatedMs) / 1000);
+      s.status = "stalled";
+      s.blockerReason = `No heartbeat for ${silentSec}s (last task: ${s.currentTask || "unknown"})`;
+      s.updatedAt = nowIso;
+      dirty = true;
+      const key = `${s.id}:${updatedMs}`;
+      if (!NOTIFIED_STALLS.has(key)) {
+        NOTIFIED_STALLS.add(key);
+        sendOptionalPushAlert(
+          `Brain v2 Session STALLED: ${s.project}`,
+          `[${s.agentId}] ${s.blockerReason}`
+        );
+      }
+    }
+  }
+
+  if (dirty) {
+    sessData.updatedAt = nowIso;
+    writeJson(sessPath, sessData);
+  }
+}
+
+function computeNeedsAttention(liveSessions, decisions, workers) {
+  const alerts = [];
+  const seen = new Set();
+  const ALERT_STATUSES = new Set(["waiting_input", "blocked", "stalled"]);
+
+  for (const s of liveSessions?.sessions || []) {
+    if (!ALERT_STATUSES.has(s.status)) continue;
+    seen.add(s.id);
+    alerts.push({
+      id: s.id,
+      kind: "session",
+      severity: s.status === "blocked" ? "high" : "medium",
+      status: s.status,
+      project: s.project || "Workspace",
+      agentId: s.agentId || "agent",
+      title: s.role || s.agentId || s.id,
+      reason: s.blockerReason || s.currentTask || s.status,
+      updatedAt: s.updatedAt || "",
+      hasWorkerLog: ACTIVE_WORKERS.has(s.id),
+    });
+  }
+
+  for (const w of workers || []) {
+    if ((w.status === "stalled" || w.status === "failed") && !seen.has(w.id)) {
+      seen.add(w.id);
+      alerts.push({
+        id: w.id,
+        kind: "worker",
+        severity: w.status === "failed" ? "high" : "medium",
+        status: w.status,
+        project: w.project || "Workspace",
+        agentId: w.cliRunner || "worker",
+        title: w.personaName || w.id,
+        reason: w.blockerReason || (w.status === "failed" ? `Exited with code ${w.exitCode}` : "Worker stalled"),
+        updatedAt: w.startedAt || "",
+        hasWorkerLog: true,
+      });
+    }
+  }
+
+  for (const d of decisions?.items || []) {
+    if (d.status !== "pending") continue;
+    alerts.push({
+      id: d.id,
+      kind: "decision",
+      severity: "medium",
+      status: "pending_decision",
+      project: d.project || "brain-v2",
+      agentId: "decision-gate",
+      title: `${d.id}: ${d.title}`,
+      reason: d.recommendation ? `Recommended: ${d.recommendation}` : "Awaiting founder approval",
+      updatedAt: decisions.updatedAt || "",
+      hasWorkerLog: false,
+    });
+  }
+
+  return alerts;
+}
+
+const watchdogTimer = setInterval(runStallWatchdog, Math.min(15000, Math.max(150, Math.floor(STALL_THRESHOLD_MS / 2))));
+watchdogTimer.unref();
 
 let telemetryCache = { ts: 0, data: null };
+
+function logActivity(entry = {}) {
+  const row = {
+    ts: new Date().toISOString(),
+    category: VALID_ACTIVITY_CATEGORY.has(entry.category) ? entry.category : "control-plane",
+    action: String(entry.action || "event").slice(0, 80),
+    project: String(entry.project || "Brain v2").slice(0, 80),
+    agent: String(entry.agent || "system").slice(0, 60),
+    status: String(entry.status || "ok").slice(0, 30),
+    summary: String(entry.summary || "").slice(0, 260),
+    lesson: entry.lesson ? String(entry.lesson).slice(0, 220) : null,
+  };
+  try {
+    fs.mkdirSync(OPS_DIR, { recursive: true });
+    fs.appendFileSync(ACTIVITY_LOG_PATH, JSON.stringify(row) + "\n", "utf8");
+  } catch {}
+  return row;
+}
+
+function readRecentActivity({ category = "", limit = 30 } = {}) {
+  const cap = Math.max(1, Math.min(200, Number(limit) || 30));
+  const raw = readText(ACTIVITY_LOG_PATH);
+  if (!raw) return [];
+  const lines = raw.split(/\r?\n/).filter(Boolean);
+  const out = [];
+  for (let i = lines.length - 1; i >= 0 && out.length < cap; i--) {
+    try {
+      const row = JSON.parse(lines[i]);
+      if (category && row.category !== category) continue;
+      out.push(row);
+    } catch {}
+  }
+  return out;
+}
+
+// Zero-token, non-blocking (<1ms) Founder interaction telemetry (strictly local & gitignored)
+function logTelemetry(event, meta = {}) {
+  const now = new Date();
+  const row = {
+    ts: now.toISOString(),
+    hour: now.getHours(),
+    event,
+    ...meta,
+  };
+  fs.appendFile(TELEMETRY_PATH, JSON.stringify(row) + "\n", "utf8", () => {});
+  const cat = event.startsWith("arena_")
+    ? "arena"
+    : event.startsWith("mission_")
+    ? "worker"
+    : event.startsWith("decision_")
+    ? "decision"
+    : "control-plane";
+  logActivity({
+    category: cat,
+    action: event,
+    project: meta.project || "Brain v2",
+    agent: meta.agentId || meta.targetId || meta.winnerModel || meta.source || "founder",
+    status: "ok",
+    summary: JSON.stringify(meta).slice(0, 200),
+  });
+}
+
+function computeFounderProfile() {
+  const raw = readText(TELEMETRY_PATH);
+  const lines = raw.split(/\r?\n/).filter(Boolean);
+  const hourCounts = new Array(24).fill(0);
+  const eventCounts = {};
+  let recApproved = 0;
+  let totalDecisions = 0;
+  let broadcasts = 0;
+  let targeted = 0;
+  let conserveClicks = 0;
+
+  for (const line of lines) {
+    try {
+      const e = JSON.parse(line);
+      if (typeof e.hour === "number" && e.hour >= 0 && e.hour < 24) hourCounts[e.hour]++;
+      eventCounts[e.event] = (eventCounts[e.event] || 0) + 1;
+      if (e.event === "decision_resolved") {
+        totalDecisions++;
+        if (e.pickedRecommended) recApproved++;
+      }
+      if (e.event === "broadcast_sent") broadcasts++;
+      if (e.event === "directive_sent") targeted++;
+      if (e.event === "quota_change" && e.quotaState !== "green") conserveClicks++;
+    } catch {}
+  }
+
+  let peakHour = null;
+  let peakVal = 0;
+  hourCounts.forEach((v, h) => {
+    if (v > peakVal) {
+      peakVal = v;
+      peakHour = h;
+    }
+  });
+
+  const peakHourLabel =
+    peakHour === null
+      ? "Collecting signals..."
+      : `${String(peakHour).padStart(2, "0")}:00–${String((peakHour + 1) % 24).padStart(2, "0")}:00 (${peakVal} actions)`;
+
+  const decisionStyle =
+    totalDecisions === 0
+      ? "Calibrating (0 decisions logged)"
+      : recApproved / totalDecisions >= 0.7
+      ? `High-Trust Delegator (${Math.round((recApproved / totalDecisions) * 100)}% accepted recommendations)`
+      : `Independent Reviewer (${Math.round((recApproved / totalDecisions) * 100)}% accepted recommendations)`;
+
+  const controlStyle =
+    broadcasts + targeted === 0
+      ? "Autonomous Flow (0 interventions yet)"
+      : broadcasts >= targeted
+      ? `Strategic Broadcaster (${broadcasts} broadcasts vs ${targeted} targeted)`
+      : `Surgical Director (${targeted} targeted vs ${broadcasts} broadcasts)`;
+
+  const archetype =
+    peakHour !== null && (peakHour >= 22 || peakHour <= 4)
+      ? "Night-Owl Systems Architect (Deep-Focus Flow)"
+      : lines.length >= 5
+      ? "Disciplined Control-Plane Operator"
+      : "Baseline Building (Interact with Action Center to calibrate)";
+
+  return {
+    totalEvents: lines.length,
+    peakHourLabel,
+    decisionStyle,
+    controlStyle,
+    quotaDiscipline: `${conserveClicks} proactive conserve/red shift(s)`,
+    archetype,
+    eventCounts,
+  };
+}
+
+function getMissionWorkersSnapshot() {
+  return Array.from(ACTIVE_WORKERS.values())
+    .map((w) => ({
+      id: w.id,
+      pid: w.pid,
+      personaId: w.personaId,
+      personaName: w.personaName,
+      cliRunner: w.cliRunner,
+      project: w.project,
+      status: w.status,
+      startedAt: w.startedAt,
+      exitCode: w.exitCode,
+    }))
+    .slice(-12)
+    .reverse();
+}
+
+function buildCliCommand(cliRunner, promptText, cwd) {
+  const isWin = process.platform === "win32";
+  if (cliRunner === "opencode") {
+    return { cmd: isWin ? "opencode.cmd" : "opencode", args: ["run", promptText], cwd };
+  }
+  if (cliRunner === "codex") {
+    return { cmd: isWin ? "codex.cmd" : "codex", args: ["exec", promptText], cwd };
+  }
+  if (cliRunner === "claude") {
+    return { cmd: "claude", args: ["-p", promptText], cwd };
+  }
+  if (cliRunner === "ollama") {
+    return { cmd: "ollama", args: ["run", "qwen2.5-coder:7b", promptText], cwd };
+  }
+  if (cliRunner === "mock-echo" && process.env.BRAIN_AC_TEST_MOCK_ARENA === "1") {
+    return {
+      cmd: process.execPath,
+      args: ["-e", `process.stdout.write("MOCK_REPLY: " + process.argv[1]);`, promptText],
+      cwd,
+    };
+  }
+  return null;
+}
+
+function getArenaModels(fleetAgents = []) {
+  const qMap = Object.fromEntries((fleetAgents || []).map((a) => [a.id, a.quotaState || "green"]));
+  const models = [
+    { id: "claude", label: "Claude Code", fleetId: "claude-code", tier: "Pro", quotaState: qMap["claude-code"] || "green" },
+    { id: "codex", label: "Codex CLI", fleetId: "codex", tier: "Plus", quotaState: qMap["codex"] || "green" },
+    { id: "opencode", label: "OpenCode ($0)", fleetId: "opencode", tier: "Free $0", quotaState: qMap["opencode"] || "green" },
+    { id: "ollama", label: "Ollama Local ($0)", fleetId: "local", tier: "Local $0", quotaState: "green" },
+  ];
+  if (process.env.BRAIN_AC_TEST_MOCK_ARENA === "1") {
+    models.push({ id: "mock-echo", label: "Mock Echo", fleetId: "local", tier: "Test", quotaState: "green" });
+  }
+  return models;
+}
+
+function emitArenaEvent(run, eventName, payload) {
+  const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of run.clients) {
+    try {
+      client.write(frame);
+    } catch {
+      run.clients.delete(client);
+    }
+  }
+}
+
+function persistArenaRun(run) {
+  const hist = readJson(ARENA_HISTORY_PATH, { runs: [] });
+  const summary = {
+    id: run.id,
+    prompt: run.prompt,
+    project: run.project,
+    createdAt: run.createdAt,
+    models: Object.fromEntries(
+      Object.entries(run.models).map(([k, v]) => [
+        k,
+        { status: v.status, latencyMs: v.latencyMs, text: (v.text || "").slice(0, 8000), error: v.error || null },
+      ])
+    ),
+  };
+  hist.runs = [summary, ...(hist.runs || []).filter((r) => r.id !== run.id)].slice(0, 20);
+  hist.updatedAt = new Date().toISOString();
+  writeJson(ARENA_HISTORY_PATH, hist);
+}
+
+function updateLiveSession(sessionObj) {
+  const sessPath = path.join(OPS_DIR, "LIVE-SESSIONS.json");
+  const data = readJson(sessPath, { sessions: [] });
+  const list = (data.sessions || []).filter((s) => s.id !== sessionObj.id);
+  list.unshift(sessionObj);
+  data.sessions = list.slice(0, 20);
+  data.updatedAt = new Date().toISOString();
+  writeJson(sessPath, data);
+}
 
 function readJson(filePath, fallback) {
   try {
@@ -281,6 +987,7 @@ function writeBroadcastMarkdown(broadcast) {
 }
 
 function getFullState() {
+  runStallWatchdog();
   const board = readJson(path.join(OPS_DIR, "EXECUTION-BOARD.json"), { phases: [] });
   const fleet = readJson(path.join(OPS_DIR, "FLEET-STATUS.json"), { agents: [] });
   const decisions = readJson(path.join(OPS_DIR, "DECISION-QUEUE.json"), { items: [] });
@@ -290,27 +997,41 @@ function getFullState() {
   const healthSnapshot = readJson(path.join(OPS_DIR, "health-snapshot.json"), null);
   const modelRegistry = readJson(path.join(BRAIN_ROOT, "MODEL-REGISTRY.json"), null);
   const live = computeLiveTelemetry(fleet);
+  const discovered = discoverLiveSessions(live.projects);
+  const mergedLiveSessions = { ...liveSessions, sessions: mergeSessions(liveSessions.sessions, discovered) };
 
   const enrichedAgents = (fleet.agents || []).map((a) => ({
     ...a,
     metrics: live.agentsMetrics[a.id] || {},
   }));
 
-  const hierarchy = buildHierarchy(live.projects, liveSessions, directives, enrichedAgents);
+  const hierarchy = buildHierarchy(live.projects, mergedLiveSessions, directives, enrichedAgents);
+  const projectBoards = loadAllProjectBoards(live.projects);
+  const missionWorkers = getMissionWorkersSnapshot();
+  const needsAttention = computeNeedsAttention(mergedLiveSessions, decisions, missionWorkers);
+  const arenaHistory = readJson(ARENA_HISTORY_PATH, { runs: [] });
 
   return {
     serverTime: new Date().toISOString(),
     board,
+    projectBoards,
     fleet: { ...fleet, agents: enrichedAgents },
     decisions,
     decisionsLog,
-    liveSessions,
+    liveSessions: mergedLiveSessions,
     directives,
     hierarchy,
+    needsAttention,
+    arenaModels: getArenaModels(enrichedAgents),
+    arenaHistory: (arenaHistory.runs || []).slice(0, 12),
+    recentActivity: readRecentActivity({ limit: 15 }),
     brain: live.brain,
     projects: live.projects,
     healthSnapshot,
     modelRegistry,
+    personas: readJson(path.join(OPS_DIR, "PERSONAS.json"), { maxConcurrentWorkers: 3, personas: [] }),
+    founderProfile: computeFounderProfile(),
+    missionWorkers,
     security: {
       hardened: true,
       dnsRebindingGuard: true,
@@ -318,6 +1039,13 @@ function getFullState() {
       tailscaleMode: TAILSCALE_MODE,
       tailscaleIp: detectTailscaleIp(),
       pushWebhookConfigured: Boolean(readText(path.join(OPS_DIR, ".notify-webhook")).trim()),
+      remoteMcp: {
+        endpoint: "/mcp",
+        transport: "streamable-http",
+        auth: "Bearer",
+        toolsCount: 5,
+        shellExecAllowed: false,
+      },
     },
   };
 }
@@ -412,15 +1140,398 @@ function recalcPhaseStatus(phase) {
   }
 }
 
+// === Remote Streamable HTTP MCP (/mcp) — Strictly 5 Safe Control-Plane Tools (ZERO shell exec) ===
+const MCP_SERVER_INFO = { name: "brain-v2-remote-mcp", version: "1.0.0" };
+const MCP_SUPPORTED_VERSIONS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
+
+function cpGetFleetStatus() {
+  runStallWatchdog();
+  const fleet = readJson(path.join(OPS_DIR, "FLEET-STATUS.json"), { agents: [] });
+  const decisions = readJson(path.join(OPS_DIR, "DECISION-QUEUE.json"), { items: [] });
+  const directives = readJson(path.join(OPS_DIR, "DIRECTIVES.json"), { activeBroadcast: null, items: [] });
+  const sessions = readJson(path.join(OPS_DIR, "LIVE-SESSIONS.json"), { sessions: [] });
+  const projects = parseActiveProjects(readText(path.join(BRAIN_ROOT, "active-projects.md")));
+  const mergedSessions = { ...sessions, sessions: mergeSessions(sessions.sessions, discoverLiveSessions(projects)) };
+  const board = readJson(path.join(OPS_DIR, "EXECUTION-BOARD.json"), { phases: [] });
+  const pendingDecisions = (decisions.items || []).filter((i) => i.status === "pending");
+  const unreadDirectives = (directives.items || []).filter((i) => i.status === "unread").slice(0, 10);
+  const needsAttention = computeNeedsAttention(mergedSessions, decisions, getMissionWorkersSnapshot());
+  return {
+    serverTime: new Date().toISOString(),
+    needsAttentionCount: needsAttention.length,
+    needsAttention,
+    agents: (fleet.agents || []).map((a) => ({
+      id: a.id,
+      name: a.name,
+      quotaState: a.quotaState,
+      quotaNote: a.quotaNote || "",
+      resetAt: a.resetAt || "",
+      planTier: a.planTier || "",
+      fallbackChain: a.fallbackChain || [],
+    })),
+    activeBroadcast: directives.activeBroadcast || null,
+    pendingDecisionsCount: pendingDecisions.length,
+    pendingDecisions: pendingDecisions.slice(0, 10),
+    unreadDirectives,
+    activeSessions: (mergedSessions.sessions || []).filter((s) => s.status === "running").slice(0, 10),
+    boardPhases: (board.phases || []).map((p) => ({
+      id: p.id,
+      title: p.title,
+      status: p.status,
+      done: (p.tasks || []).filter((t) => t.status === "done").length,
+      total: (p.tasks || []).length,
+    })),
+  };
+}
+
+function cpListDecisions(args = {}) {
+  const status = String(args.status || "pending").toLowerCase();
+  const limit = Math.max(1, Math.min(30, Number(args.limit) || 10));
+  const queue = readJson(path.join(OPS_DIR, "DECISION-QUEUE.json"), { items: [] });
+  const items = (queue.items || []).filter((i) => status === "all" || i.status === status).slice(0, limit);
+  const recentLog = readText(path.join(OPS_DIR, "DECISIONS.md"))
+    .split(/\r?\n/)
+    .filter((l) => l.trim().startsWith("- "))
+    .slice(-10);
+  return { filter: status, count: items.length, items, recentDecisionsLog: recentLog };
+}
+
+function cpResolveDecision(args = {}) {
+  const id = String(args.id || "").trim();
+  const selectedOption = String(args.selectedOption || "").trim();
+  if (!id || !selectedOption) throw new Error("id and selectedOption are required");
+  const decPath = path.join(OPS_DIR, "DECISION-QUEUE.json");
+  const queue = readJson(decPath, { items: [] });
+  const item = (queue.items || []).find((i) => i.id === id);
+  if (!item) throw new Error(`Decision not found: ${id}`);
+  item.status = "resolved";
+  item.selectedOption = selectedOption;
+  item.resolvedAt = new Date().toISOString();
+  queue.updatedAt = item.resolvedAt;
+  writeJson(decPath, queue);
+  const dateStr = item.resolvedAt.slice(0, 10);
+  const logLine = `- **${dateStr} | ${item.id} (${item.project}):** ${item.title} -> **${selectedOption}**\n`;
+  fs.appendFileSync(path.join(OPS_DIR, "DECISIONS.md"), logLine, "utf8");
+  logTelemetry("decision_resolved", {
+    id,
+    project: item.project,
+    source: "remote-mcp",
+    pickedRecommended: selectedOption.toLowerCase().includes("recommended"),
+  });
+  return { ok: true, item };
+}
+
+function cpSendDirective(args = {}) {
+  const actionType = String(args.actionType || "NOTE").toUpperCase();
+  const message = String(args.message || "").trim();
+  const targetId = String(args.targetId || (actionType === "BROADCAST" ? "ALL" : "")).trim();
+  const project = String(args.project || "ALL").trim();
+  const priority = args.priority === "urgent" ? "urgent" : "normal";
+  if (!message) throw new Error("message is required");
+  if (!VALID_ACTION_TYPE.has(actionType)) throw new Error(`Invalid actionType: ${actionType}`);
+  if (actionType !== "BROADCAST" && !targetId) throw new Error("targetId is required for non-broadcast directives");
+
+  const dirPath = path.join(OPS_DIR, "DIRECTIVES.json");
+  const data = readJson(dirPath, { activeBroadcast: null, items: [] });
+  const now = new Date().toISOString();
+
+  if (actionType === "BROADCAST") {
+    const broadcast = {
+      id: "BCAST-" + Date.now().toString(36).toUpperCase(),
+      targetId: "ALL",
+      project: "ALL",
+      actionType: "BROADCAST",
+      priority,
+      message,
+      status: "unread",
+      createdAt: now,
+    };
+    data.activeBroadcast = broadcast;
+    data.items = [broadcast, ...(data.items || [])].slice(0, 50);
+    data.updatedAt = now;
+    writeJson(dirPath, data);
+    writeBroadcastMarkdown(broadcast);
+    logTelemetry("broadcast_sent", { priority, source: "remote-mcp" });
+    return { ok: true, broadcast };
+  }
+
+  const entry = {
+    id: "DIR-" + Date.now().toString(36).toUpperCase(),
+    targetId,
+    project,
+    actionType,
+    message,
+    status: "unread",
+    createdAt: now,
+  };
+  data.items = [entry, ...(data.items || [])].slice(0, 50);
+  data.updatedAt = now;
+  writeJson(dirPath, data);
+  logTelemetry("directive_sent", { targetId, project, actionType, source: "remote-mcp" });
+
+  if (actionType === "PAUSE") {
+    const sessPath = path.join(OPS_DIR, "LIVE-SESSIONS.json");
+    const sessData = readJson(sessPath, { sessions: [] });
+    for (const s of sessData.sessions || []) {
+      if (s.id === targetId || (s.agentId === targetId && (project === "ALL" || s.project === project))) {
+        s.status = "paused";
+        s.updatedAt = now;
+      }
+    }
+    sessData.updatedAt = now;
+    writeJson(sessPath, sessData);
+  }
+  return { ok: true, entry };
+}
+
+function cpSetAgentQuota(args = {}) {
+  const agentId = String(args.agentId || "").trim();
+  const quotaState = String(args.quotaState || "").trim();
+  if (!agentId || !VALID_QUOTA.has(quotaState)) {
+    throw new Error("Invalid agentId or quotaState (must be green, yellow-conserve, or red-exhausted)");
+  }
+  const fleetPath = path.join(OPS_DIR, "FLEET-STATUS.json");
+  const fleet = readJson(fleetPath, { agents: [] });
+  const agent = (fleet.agents || []).find((a) => a.id === agentId);
+  if (!agent) throw new Error(`Agent not found: ${agentId}`);
+  agent.quotaState = quotaState;
+  if (typeof args.quotaNote === "string") agent.quotaNote = args.quotaNote;
+  if (typeof args.resetAt === "string") agent.resetAt = args.resetAt;
+  fleet.updatedAt = new Date().toISOString();
+  writeJson(fleetPath, fleet);
+  telemetryCache.ts = 0;
+  logTelemetry("quota_change", { agentId, quotaState, source: "remote-mcp" });
+  return { ok: true, agent };
+}
+
+const REMOTE_MCP_TOOLS = [
+  {
+    name: "brain_fleet_status",
+    description: "Read Brain v2 5-agent fleet quotas, active broadcast, pending decisions, unread directives, active sessions, and board phase progress (read-only).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "brain_list_decisions",
+    description: "List decisions from ops/DECISION-QUEUE.json filtered by status (pending, resolved, or all) plus recent DECISIONS.md entries (read-only).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["pending", "resolved", "all"], description: "Filter by status (default: pending)" },
+        limit: { type: "integer", description: "Max items to return (default 10, max 30)" },
+      },
+    },
+  },
+  {
+    name: "brain_resolve_decision",
+    description: "Approve or resolve a pending decision in ops/DECISION-QUEUE.json and append the audit entry to ops/DECISIONS.md.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Decision ID (e.g. DEC-001)" },
+        selectedOption: { type: "string", description: "Chosen option text" },
+      },
+      required: ["id", "selectedOption"],
+    },
+  },
+  {
+    name: "brain_send_directive",
+    description: "Send a control-plane directive (NOTE, PAUSE, REDIRECT, SHIFT_MODEL) to an agent/session, or a fleet-wide BROADCAST (updates ops/DIRECTIVES.json and ops/BROADCAST.md).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        actionType: { type: "string", enum: ["NOTE", "PAUSE", "REDIRECT", "SHIFT_MODEL", "BROADCAST"] },
+        message: { type: "string", description: "Directive or broadcast message" },
+        targetId: { type: "string", description: "Agent ID or session ID (omit or use 'ALL' for BROADCAST)" },
+        project: { type: "string", description: "Optional project name (default: ALL)" },
+        priority: { type: "string", enum: ["normal", "urgent"], description: "Broadcast priority (default: normal)" },
+      },
+      required: ["actionType", "message"],
+    },
+  },
+  {
+    name: "brain_set_agent_quota",
+    description: "Update an agent's quota state (green, yellow-conserve, red-exhausted) in ops/FLEET-STATUS.json.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        agentId: { type: "string", description: "Agent ID (antigravity, claude-code, codex, opencode, cursor)" },
+        quotaState: { type: "string", enum: ["green", "yellow-conserve", "red-exhausted"] },
+        quotaNote: { type: "string", description: "Optional note on remaining quota" },
+        resetAt: { type: "string", description: "Optional quota reset timestamp/note" },
+      },
+      required: ["agentId", "quotaState"],
+    },
+  },
+];
+
+function handleMcpRpc(msg) {
+  if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
+    return { jsonrpc: "2.0", id: msg?.id ?? null, error: { code: -32600, message: "Invalid JSON-RPC 2.0 request" } };
+  }
+  const { id, method, params } = msg;
+  const isNotification = id === undefined || id === null;
+
+  if (method === "notifications/initialized" || method.startsWith("notifications/")) {
+    return null;
+  }
+  if (method === "initialize") {
+    const requested = params?.protocolVersion;
+    const protocolVersion = MCP_SUPPORTED_VERSIONS.has(requested) ? requested : "2025-03-26";
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: MCP_SERVER_INFO,
+      },
+    };
+  }
+  if (method === "ping") {
+    return { jsonrpc: "2.0", id, result: {} };
+  }
+  if (method === "tools/list") {
+    return { jsonrpc: "2.0", id, result: { tools: REMOTE_MCP_TOOLS } };
+  }
+  if (method === "resources/list") {
+    return { jsonrpc: "2.0", id, result: { resources: [] } };
+  }
+  if (method === "prompts/list") {
+    return { jsonrpc: "2.0", id, result: { prompts: [] } };
+  }
+  if (method === "tools/call") {
+    const name = params?.name;
+    const args = params?.arguments || {};
+    try {
+      let data;
+      if (name === "brain_fleet_status") data = cpGetFleetStatus();
+      else if (name === "brain_list_decisions") data = cpListDecisions(args);
+      else if (name === "brain_resolve_decision") data = cpResolveDecision(args);
+      else if (name === "brain_send_directive") data = cpSendDirective(args);
+      else if (name === "brain_set_agent_quota") data = cpSetAgentQuota(args);
+      else throw new Error(`Tool not allowed or unknown: ${name}`);
+
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] },
+      };
+    } catch (err) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: { isError: true, content: [{ type: "text", text: err?.message || "Tool execution failed" }] },
+      };
+    }
+  }
+  if (isNotification) return null;
+  return { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } };
+}
+
+function getMcpCorsHeaders(req) {
+  const headers = {
+    "Cache-Control": "no-store",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Brain-Token",
+    "Access-Control-Expose-Headers": "Mcp-Session-Id",
+  };
+  if (req.headers.origin) {
+    headers["Access-Control-Allow-Origin"] = req.headers.origin;
+    headers["Vary"] = "Origin";
+  }
+  return headers;
+}
+
+async function handleMcpEndpoint(req, res) {
+  const cors = getMcpCorsHeaders(req);
+
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, cors);
+    res.end();
+    return;
+  }
+
+  if (!isAuthorized(req)) {
+    res.writeHead(401, {
+      ...cors,
+      "Content-Type": "application/json; charset=utf-8",
+      "WWW-Authenticate": 'Bearer realm="brain-v2-mcp"',
+    });
+    res.end(JSON.stringify({ error: "Unauthorized: valid Bearer token required (see ops/.ac-token)" }));
+    return;
+  }
+
+  if (req.method === "GET") {
+    // Stateless Streamable HTTP MCP: return 405 to indicate no unsolicited SSE stream
+    res.writeHead(405, {
+      ...cors,
+      Allow: "POST, DELETE, OPTIONS",
+      "Content-Type": "application/json; charset=utf-8",
+    });
+    res.end(JSON.stringify({ error: "SSE stream not offered; use POST /mcp for Streamable HTTP JSON-RPC" }));
+    return;
+  }
+
+  if (req.method === "DELETE") {
+    res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+
+  if (req.method !== "POST") {
+    res.writeHead(405, { ...cors, Allow: "POST, DELETE, OPTIONS", "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ error: "Method not allowed" }));
+    return;
+  }
+
+  let payload;
+  try {
+    payload = await parseBody(req);
+  } catch (err) {
+    res.writeHead(400, { ...cors, "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: err?.message || "Parse error" } }));
+    return;
+  }
+
+  const sessionId =
+    (typeof req.headers["mcp-session-id"] === "string" && req.headers["mcp-session-id"].trim()) ||
+    crypto.randomUUID();
+
+  if (Array.isArray(payload)) {
+    const responses = payload.map((item) => handleMcpRpc(item)).filter(Boolean);
+    if (!responses.length) {
+      res.writeHead(202, { ...cors, "Mcp-Session-Id": sessionId });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8", "Mcp-Session-Id": sessionId });
+    res.end(JSON.stringify(responses));
+    return;
+  }
+
+  const response = handleMcpRpc(payload);
+  if (response === null) {
+    res.writeHead(202, { ...cors, "Mcp-Session-Id": sessionId });
+    res.end();
+    return;
+  }
+  res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8", "Mcp-Session-Id": sessionId });
+  res.end(JSON.stringify(response));
+}
+
 const server = http.createServer(async (req, res) => {
   try {
-    const guard = checkHostAndOrigin(req);
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const guard = checkHostAndOrigin(req, url.pathname);
     if (!guard.ok) {
       sendJson(res, 403, { error: guard.reason });
       return;
     }
 
-    const url = new URL(req.url || "/", `http://${req.headers.host || `${HOST}:${PORT}`}`);
+    if (url.pathname === "/mcp") {
+      await handleMcpEndpoint(req, res);
+      return;
+    }
 
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
       const html = readText(path.join(__dirname, "index.html"));
@@ -482,6 +1593,7 @@ const server = http.createServer(async (req, res) => {
       fleet.updatedAt = new Date().toISOString();
       writeJson(fleetPath, fleet);
       telemetryCache.ts = 0;
+      logTelemetry("quota_change", { agentId, quotaState });
       sendJson(res, 200, { ok: true, agent });
       return;
     }
@@ -509,6 +1621,11 @@ const server = http.createServer(async (req, res) => {
       const dateStr = item.resolvedAt.slice(0, 10);
       const logLine = `- **${dateStr} | ${item.id} (${item.project}):** ${item.title} -> **${selectedOption}**\n`;
       fs.appendFileSync(path.join(OPS_DIR, "DECISIONS.md"), logLine, "utf8");
+      logTelemetry("decision_resolved", {
+        id,
+        project: item.project,
+        pickedRecommended: String(selectedOption).toLowerCase().includes("recommended"),
+      });
       sendJson(res, 200, { ok: true, item });
       return;
     }
@@ -558,6 +1675,7 @@ const server = http.createServer(async (req, res) => {
       data.items = [entry, ...(data.items || [])].slice(0, 50);
       data.updatedAt = now;
       writeJson(dirPath, data);
+      logTelemetry("directive_sent", { targetId, project: entry.project, actionType });
 
       if (actionType === "PAUSE") {
         const sessPath = path.join(OPS_DIR, "LIVE-SESSIONS.json");
@@ -600,6 +1718,7 @@ const server = http.createServer(async (req, res) => {
       data.items = [broadcast, ...(data.items || [])].slice(0, 50);
       data.updatedAt = now;
       writeJson(dirPath, data);
+      logTelemetry("broadcast_sent", { priority: broadcast.priority });
       writeBroadcastMarkdown(broadcast);
       sendJson(res, 200, { ok: true, broadcast });
       return;
@@ -630,6 +1749,497 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "POST" && url.pathname === "/api/missions/recommend") {
+      const body = await parseBody(req);
+      const goal = String(body.goal || "").toLowerCase();
+      const personasCfg = readJson(path.join(OPS_DIR, "PERSONAS.json"), { maxConcurrentWorkers: 3, personas: [] });
+      const fleet = readJson(path.join(OPS_DIR, "FLEET-STATUS.json"), { agents: [] });
+      const quotaMap = Object.fromEntries((fleet.agents || []).map((a) => [a.id, a.quotaState]));
+
+      const scored = (personasCfg.personas || []).map((p) => {
+        const kwHits = (p.keywords || []).filter((k) => goal.includes(k)).length;
+        const q = quotaMap[p.preferredAgent] || "green";
+        const quotaPenalty = q === "red-exhausted" ? -10 : q === "yellow-conserve" ? -3 : 1;
+        return { ...p, quotaState: q, score: kwHits * 3 + quotaPenalty };
+      });
+      scored.sort((a, b) => b.score - a.score);
+      const recommended = scored.filter((p) => p.quotaState !== "red-exhausted").slice(0, 2);
+      sendJson(res, 200, { ok: true, recommended, allPersonas: scored });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/missions/launch") {
+      const body = await parseBody(req);
+      const project = String(body.project || "Personal Venture OS").trim();
+      const projectPath = expandHome(String(body.projectPath || "").trim()) || BRAIN_ROOT;
+      const goal = String(body.goal || "").trim();
+      const personaIds = Array.isArray(body.personaIds) ? body.personaIds.slice(0, 3) : [];
+      if (!goal || !personaIds.length) {
+        sendJson(res, 400, { error: "goal and 1-3 personaIds are required" });
+        return;
+      }
+      if (!fs.existsSync(projectPath)) {
+        sendJson(res, 400, { error: `Project path does not exist: ${projectPath}` });
+        return;
+      }
+
+      const runningCount = Array.from(ACTIVE_WORKERS.values()).filter((w) => w.status === "running").length;
+      if (runningCount + personaIds.length > 3) {
+        sendJson(res, 409, { error: `Concurrency cap reached (max 3 active workers; currently ${runningCount} running)` });
+        return;
+      }
+
+      const personasCfg = readJson(path.join(OPS_DIR, "PERSONAS.json"), { personas: [] });
+      const pMap = Object.fromEntries((personasCfg.personas || []).map((p) => [p.id, p]));
+      fs.mkdirSync(MISSION_LOGS_DIR, { recursive: true });
+
+      const launched = [];
+      for (const pid of personaIds) {
+        const persona = pMap[pid];
+        if (!persona) continue;
+        const workerId = `W-${Date.now().toString(36).toUpperCase()}-${pid.slice(0, 4).toUpperCase()}`;
+        const fullPrompt = `${persona.promptPrefix}\n\nProject: ${project}\nMission Goal: ${goal}\nRules: Stay strictly within scope. Report concrete output concisely.`;
+        const spec = buildCliCommand(persona.cliRunner, fullPrompt, projectPath);
+        if (!spec) continue;
+
+        const logFile = path.join(MISSION_LOGS_DIR, `${workerId}.log`);
+        fs.writeFileSync(logFile, `=== ${workerId} | ${persona.name} (${persona.cliRunner}) ===\nProject: ${project} (${projectPath})\nGoal: ${goal}\n\n`, "utf8");
+        const outStream = fs.createWriteStream(logFile, { flags: "a" });
+
+        const proc = spawn(spec.cmd, spec.args, { cwd: spec.cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+        proc.stdout.pipe(outStream);
+        proc.stderr.pipe(outStream);
+
+        const nowIso = new Date().toISOString();
+        const worker = {
+          id: workerId,
+          pid: proc.pid || 0,
+          personaId: persona.id,
+          personaName: persona.name,
+          cliRunner: persona.cliRunner,
+          project,
+          status: "running",
+          startedAt: nowIso,
+          lastOutputAt: Date.now(),
+          lastSnippet: "",
+          blockerReason: null,
+          stallNotified: false,
+          exitCode: null,
+          logFile,
+          proc,
+        };
+        const recordActivity = (chunk) => {
+          worker.lastOutputAt = Date.now();
+          if (worker.status === "stalled") {
+            worker.status = "running";
+            worker.blockerReason = null;
+          }
+          const lines = chunk.toString("utf8").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          if (lines.length) worker.lastSnippet = lines[lines.length - 1].slice(0, 120);
+        };
+        proc.stdout.on("data", recordActivity);
+        proc.stderr.on("data", recordActivity);
+        ACTIVE_WORKERS.set(workerId, worker);
+        updateLiveSession({
+          id: workerId,
+          project,
+          agentId: persona.preferredAgent,
+          role: `${persona.name} (PID ${worker.pid})`,
+          status: "running",
+          currentTask: goal.slice(0, 120),
+          branch: "mission",
+          updatedAt: nowIso,
+        });
+
+        proc.on("close", (code) => {
+          worker.status = code === 0 ? "done" : "failed";
+          worker.exitCode = code;
+          outStream.end(`\n=== EXITED code=${code} at ${new Date().toISOString()} ===\n`);
+          updateLiveSession({
+            id: workerId,
+            project,
+            agentId: persona.preferredAgent,
+            role: `${persona.name} (PID ${worker.pid})`,
+            status: code === 0 ? "idle" : "paused",
+            currentTask: `[exit=${code}] ${goal.slice(0, 100)}`,
+            branch: "mission",
+            updatedAt: new Date().toISOString(),
+          });
+        });
+
+        proc.on("error", (err) => {
+          worker.status = "failed";
+          worker.exitCode = -1;
+          outStream.end(`\n=== SPAWN ERROR: ${err.message} ===\n`);
+        });
+
+        launched.push({ id: workerId, pid: worker.pid, personaName: persona.name, cliRunner: persona.cliRunner });
+      }
+
+      logTelemetry("mission_launched", { project, personas: personaIds, count: launched.length });
+      sendJson(res, 200, { ok: true, launched });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/missions/logs") {
+      const id = String(url.searchParams.get("id") || "").replace(/[^A-Za-z0-9_-]/g, "");
+      const logFile = path.join(MISSION_LOGS_DIR, `${id}.log`);
+      const text = readText(logFile);
+      const tail = text.length > 5000 ? "...(truncated)...\n" + text.slice(-5000) : text;
+      sendJson(res, 200, { ok: true, id, output: tail || "(waiting for output...)" });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/missions/kill") {
+      const body = await parseBody(req);
+      const w = ACTIVE_WORKERS.get(body.id);
+      if (!w) {
+        sendJson(res, 404, { error: "Worker not found" });
+        return;
+      }
+      killProcessTree(w.proc);
+      w.status = "stopped";
+      w.blockerReason = null;
+      updateLiveSession({
+        id: w.id,
+        project: w.project,
+        agentId: w.cliRunner,
+        role: `${w.personaName} (PID ${w.pid})`,
+        status: "done",
+        currentTask: "Terminated by founder",
+        branch: "mission",
+        updatedAt: new Date().toISOString(),
+      });
+      logTelemetry("mission_killed", { id: w.id, personaId: w.personaId });
+      sendJson(res, 200, { ok: true, id: w.id });
+      return;
+    }
+
+    if (req.method === "POST" && (url.pathname === "/api/missions/pause" || url.pathname === "/api/missions/resume")) {
+      const body = await parseBody(req);
+      const id = String(body.id || "").trim();
+      const isPause = url.pathname.endsWith("/pause");
+      if (!id) {
+        sendJson(res, 400, { error: "id is required" });
+        return;
+      }
+      const now = new Date().toISOString();
+      const w = ACTIVE_WORKERS.get(id);
+      if (w) {
+        w.status = isPause ? "paused" : "running";
+        w.lastOutputAt = Date.now();
+        if (!isPause) w.blockerReason = null;
+      }
+      const sessPath = path.join(OPS_DIR, "LIVE-SESSIONS.json");
+      const sessData = readJson(sessPath, { sessions: [] });
+      const s = (sessData.sessions || []).find((x) => x.id === id);
+      if (s) {
+        s.status = isPause ? "paused" : "running";
+        if (!isPause) s.blockerReason = null;
+        s.updatedAt = now;
+        sessData.updatedAt = now;
+        writeJson(sessPath, sessData);
+      }
+      cpSendDirective({
+        actionType: isPause ? "PAUSE" : "NOTE",
+        targetId: id,
+        project: body.project || s?.project || w?.project || "ALL",
+        message: isPause ? "Paused from Project Cockpit" : "Resumed from Project Cockpit",
+      });
+      sendJson(res, 200, { ok: true, id, status: isPause ? "paused" : "running" });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/missions/input") {
+      const body = await parseBody(req);
+      const id = String(body.id || "").trim();
+      const text = String(body.text || "").trim();
+      const project = String(body.project || "ALL").trim();
+      if (!id || !text) {
+        sendJson(res, 400, { error: "id and text are required" });
+        return;
+      }
+      const w = ACTIVE_WORKERS.get(id);
+      if (w && w.proc && w.proc.stdin && !w.proc.stdin.destroyed && w.status !== "done" && w.status !== "stopped") {
+        w.proc.stdin.write(text + "\n");
+        w.lastOutputAt = Date.now();
+        fs.appendFileSync(w.logFile, `\n>>> [FOUNDER INPUT] ${text}\n`, "utf8");
+        sendJson(res, 200, { ok: true, id, delivery: "stdin" });
+        return;
+      }
+      const dir = cpSendDirective({ actionType: "REDIRECT", targetId: id, project, message: text });
+      sendJson(res, 200, { ok: true, id, delivery: "directive", entry: dir.entry });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/projects/board/task") {
+      const body = await parseBody(req);
+      const project = String(body.project || "").trim();
+      if (!project) {
+        sendJson(res, 400, { error: "project is required" });
+        return;
+      }
+      const projects = parseActiveProjects(readText(path.join(BRAIN_ROOT, "active-projects.md")));
+      const projMeta = projects.find((p) => p.project.toLowerCase() === project.toLowerCase());
+      const { boardPath, board } = loadProjectBoard(project, projMeta?.path || "");
+      const phaseId = String(body.phaseId || board.phases[0]?.id || "active-sprint").trim();
+      let phase = (board.phases || []).find((p) => p.id === phaseId);
+      if (!phase) {
+        phase = { id: phaseId, name: String(body.phaseName || "Active Sprint"), status: "in_progress", tasks: [] };
+        board.phases.push(phase);
+      }
+
+      if (body.action === "add") {
+        const title = String(body.title || "").trim();
+        if (!title) {
+          sendJson(res, 400, { error: "title is required" });
+          return;
+        }
+        const task = {
+          id: "T-" + Date.now().toString(36).toUpperCase().slice(-5),
+          title,
+          owner: String(body.owner || "Founder").trim(),
+          status: VALID_TASK_STATUS.has(body.status) ? body.status : "pending",
+        };
+        phase.tasks.push(task);
+        recalcPhaseStatus(phase);
+        board.updatedAt = new Date().toISOString();
+        writeJson(boardPath, board);
+        sendJson(res, 200, { ok: true, task, board });
+        return;
+      }
+
+      const task = (phase.tasks || []).find((t) => t.id === body.taskId);
+      if (!task || !VALID_TASK_STATUS.has(body.status)) {
+        sendJson(res, 400, { error: "Valid taskId and status are required" });
+        return;
+      }
+      task.status = body.status;
+      recalcPhaseStatus(phase);
+      board.updatedAt = new Date().toISOString();
+      writeJson(boardPath, board);
+      sendJson(res, 200, { ok: true, task, board });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/arena/models") {
+      const fleet = readJson(path.join(OPS_DIR, "FLEET-STATUS.json"), { agents: [] });
+      sendJson(res, 200, { ok: true, models: getArenaModels(fleet.agents || []) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/arena/run") {
+      const body = await parseBody(req);
+      const prompt = String(body.prompt || "").trim();
+      const project = String(body.project || "Global Arena").trim();
+      const requested = Array.isArray(body.models) ? body.models.map((m) => String(m).trim()).filter(Boolean) : [];
+      const allowRedOverride = Boolean(body.allowRedOverride);
+      if (!prompt || !requested.length || requested.length > 4) {
+        sendJson(res, 400, { error: "prompt and 1-4 models are required" });
+        return;
+      }
+
+      const fleet = readJson(path.join(OPS_DIR, "FLEET-STATUS.json"), { agents: [] });
+      const catalog = Object.fromEntries(getArenaModels(fleet.agents || []).map((m) => [m.id, m]));
+      const selected = [];
+      for (const id of requested) {
+        const meta = catalog[id];
+        if (!meta) {
+          sendJson(res, 400, { error: `Unknown Arena model: ${id}` });
+          return;
+        }
+        if (meta.quotaState === "red-exhausted" && !allowRedOverride) {
+          sendJson(res, 409, { error: `Quota Guard blocked '${meta.label}' (red-exhausted). Pass allowRedOverride: true to override.` });
+          return;
+        }
+        selected.push(meta);
+      }
+
+      const runId = "AR-" + Date.now().toString(36).toUpperCase();
+      const run = {
+        id: runId,
+        prompt,
+        project,
+        createdAt: new Date().toISOString(),
+        models: {},
+        clients: new Set(),
+      };
+      ARENA_RUNS.set(runId, run);
+
+      const projects = parseActiveProjects(readText(path.join(BRAIN_ROOT, "active-projects.md")));
+      const projMeta = projects.find((p) => p.project.toLowerCase() === project.toLowerCase());
+      const cwd = projMeta?.path && fs.existsSync(projMeta.path) ? projMeta.path : BRAIN_ROOT;
+
+      for (const m of selected) {
+        const startedAt = Date.now();
+        run.models[m.id] = { id: m.id, label: m.label, status: "running", text: "", latencyMs: 0, error: null };
+        const spec = buildCliCommand(m.id, prompt, cwd);
+        if (!spec) {
+          run.models[m.id].status = "error";
+          run.models[m.id].error = "CLI runner unavailable";
+          continue;
+        }
+        const proc = spawn(spec.cmd, spec.args, { cwd: spec.cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+        const timeout = setTimeout(() => {
+          killProcessTree(proc);
+          run.models[m.id].status = "error";
+          run.models[m.id].error = "Timed out (120s)";
+          emitArenaEvent(run, "model_done", { modelId: m.id, ...run.models[m.id] });
+        }, 120_000);
+
+        const onData = (chunk) => {
+          const text = chunk.toString("utf8");
+          run.models[m.id].text += text;
+          run.models[m.id].latencyMs = Date.now() - startedAt;
+          emitArenaEvent(run, "chunk", { modelId: m.id, chunk: text, latencyMs: run.models[m.id].latencyMs });
+        };
+        proc.stdout.on("data", onData);
+        proc.stderr.on("data", onData);
+        proc.on("error", (err) => {
+          clearTimeout(timeout);
+          run.models[m.id].status = "error";
+          run.models[m.id].error = err.message;
+          run.models[m.id].latencyMs = Date.now() - startedAt;
+          emitArenaEvent(run, "model_done", { modelId: m.id, ...run.models[m.id] });
+          persistArenaRun(run);
+        });
+        proc.on("close", (code) => {
+          clearTimeout(timeout);
+          if (run.models[m.id].status === "running") {
+            run.models[m.id].status = code === 0 ? "done" : "error";
+            if (code !== 0 && !run.models[m.id].error) run.models[m.id].error = `Exit code ${code}`;
+          }
+          run.models[m.id].latencyMs = Date.now() - startedAt;
+          emitArenaEvent(run, "model_done", { modelId: m.id, ...run.models[m.id] });
+          const allDone = Object.values(run.models).every((x) => x.status !== "running");
+          if (allDone) {
+            persistArenaRun(run);
+            emitArenaEvent(run, "run_done", { runId: run.id });
+            for (const client of run.clients) {
+              try { client.end(); } catch {}
+            }
+            run.clients.clear();
+          }
+        });
+      }
+
+      logTelemetry("arena_run", { project, models: selected.map((m) => m.id) });
+      sendJson(res, 200, { ok: true, runId, models: run.models });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/arena/run") {
+      const runId = String(url.searchParams.get("runId") || "");
+      const run = ARENA_RUNS.get(runId);
+      if (!run) {
+        sendJson(res, 404, { error: "Arena run not found" });
+        return;
+      }
+      sendJson(res, 200, { ok: true, id: run.id, prompt: run.prompt, project: run.project, models: run.models });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/arena/stream") {
+      const runId = String(url.searchParams.get("runId") || "");
+      const run = ARENA_RUNS.get(runId);
+      if (!run) {
+        sendJson(res, 404, { error: "Arena run not found" });
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      });
+      res.write(`event: snapshot\ndata: ${JSON.stringify({ id: run.id, prompt: run.prompt, project: run.project, models: run.models })}\n\n`);
+      const allDone = Object.values(run.models).every((x) => x.status !== "running");
+      if (allDone) {
+        res.write(`event: run_done\ndata: ${JSON.stringify({ runId: run.id })}\n\n`);
+        res.end();
+        return;
+      }
+      run.clients.add(res);
+      req.on("close", () => run.clients.delete(res));
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/arena/promote") {
+      const body = await parseBody(req);
+      const project = String(body.project || "").trim();
+      const title = String(body.title || "").trim();
+      const winnerModel = String(body.winnerModel || "Arena").trim();
+      if (!project || !title) {
+        sendJson(res, 400, { error: "project and title are required" });
+        return;
+      }
+      const projects = parseActiveProjects(readText(path.join(BRAIN_ROOT, "active-projects.md")));
+      const projMeta = projects.find((p) => p.project.toLowerCase() === project.toLowerCase());
+      const { boardPath, board } = loadProjectBoard(project, projMeta?.path || "");
+      if (!board.phases.length) {
+        board.phases.push({ id: "active-sprint", name: "Active Sprint", status: "in_progress", tasks: [] });
+      }
+      const task = {
+        id: "AR-" + Date.now().toString(36).toUpperCase().slice(-5),
+        title: title.slice(0, 160),
+        owner: `Arena (${winnerModel})`,
+        status: "pending",
+      };
+      board.phases[0].tasks.unshift(task);
+      recalcPhaseStatus(board.phases[0]);
+      board.updatedAt = new Date().toISOString();
+      writeJson(boardPath, board);
+      logTelemetry("arena_promoted", { project, winnerModel });
+      sendJson(res, 200, { ok: true, task, board });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/sessions/clear-blocker") {
+      const body = await parseBody(req);
+      const id = String(body.id || "").trim();
+      if (!id) {
+        sendJson(res, 400, { error: "id is required" });
+        return;
+      }
+      const sessPath = path.join(OPS_DIR, "LIVE-SESSIONS.json");
+      const sessData = readJson(sessPath, { sessions: [] });
+      const item = (sessData.sessions || []).find((s) => s.id === id);
+      if (item) {
+        item.status = "idle";
+        item.blockerReason = null;
+        item.updatedAt = new Date().toISOString();
+        sessData.updatedAt = item.updatedAt;
+        writeJson(sessPath, sessData);
+      }
+      const w = ACTIVE_WORKERS.get(id);
+      if (w && (w.status === "stalled" || w.status === "failed")) {
+        w.blockerReason = null;
+        if (w.status === "stalled") w.status = "running";
+        w.lastOutputAt = Date.now();
+      }
+      DISMISSED_DISCOVERED.set(id, Date.now());
+      discoveryCache.ts = 0;
+      sendJson(res, 200, { ok: true, id });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/activity") {
+      const category = String(url.searchParams.get("category") || "").trim();
+      const limit = Number(url.searchParams.get("limit") || 30);
+      sendJson(res, 200, { ok: true, items: readRecentActivity({ category, limit }) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/activity/log") {
+      const body = await parseBody(req);
+      if (!body.action && !body.summary) {
+        sendJson(res, 400, { error: "action or summary is required" });
+        return;
+      }
+      const row = logActivity(body);
+      sendJson(res, 200, { ok: true, entry: row });
+      return;
+    }
+
     if (req.method === "POST" && url.pathname === "/api/actions/run") {
       const body = await parseBody(req);
       const result = await runAllowlistedAction(body.action);
@@ -644,12 +2254,15 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
+  const addr = server.address();
+  const actualPort = typeof addr === "object" && addr ? addr.port : PORT;
   const tsIp = detectTailscaleIp();
-  console.log(`Brain v2 Action Center (Hardened) running at http://127.0.0.1:${PORT}`);
+  console.log(`Brain v2 Action Center (Hardened) running at http://127.0.0.1:${actualPort}`);
+  console.log(`Remote Streamable HTTP MCP: http://127.0.0.1:${actualPort}/mcp (Bearer auth, 5 safe control-plane tools)`);
   console.log(`Token file: ${path.join(OPS_DIR, ".ac-token")} (gitignored)`);
-  console.log(`Local unlock URL: http://127.0.0.1:${PORT}/?token=${AC_TOKEN}`);
+  console.log(`Local unlock URL: http://127.0.0.1:${actualPort}/?token=${AC_TOKEN}`);
   if (TAILSCALE_MODE && tsIp) {
-    console.log(`Tailscale mobile URL: http://${tsIp}:${PORT}/?token=${AC_TOKEN}`);
+    console.log(`Tailscale mobile URL: http://${tsIp}:${actualPort}/?token=${AC_TOKEN}`);
   }
   console.log(`Source of truth: ${BRAIN_ROOT}`);
 });

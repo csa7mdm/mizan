@@ -8,22 +8,27 @@ Zero-dependency, **stdio-only** MCP server using Node 24's built-in `node:sqlite
 3. `brain_get_ops_state()` — Reads 5-agent quota states, active broadcast, pending decisions, and unread directives.
 4. `brain_log_decision(project, title, context, options, recommendation)` — Logs a blocking decision to `ops/DECISION-QUEUE.json` (and triggers optional push-only alert in `ops/.notify-webhook`).
 
-## Client Setup
-- **Claude Code:**
-  ```powershell
-  claude mcp add brain-hub -- node "$env:USERPROFILE\.claude\brain\hub-mcp\index.mjs"
-  ```
-- **Cursor / Antigravity / OpenCode (`mcp.json` / `opencode.json`):**
-  ```json
-  {
-    "brain-hub": {
-      "command": "node",
-      "args": ["C:\\Users\\<you>\\.claude\\brain\\hub-mcp\\index.mjs"]
-    }
-  }
-  ```
+## Client Setup (Automatic — No Manual JSON Edits)
+Wire `brain-hub` automatically into **Claude Code, OpenCode, Codex, and Cursor**:
+```powershell
+node "$env:USERPROFILE\.claude\brain\hub-mcp\connect.mjs" --dry-run
+node "$env:USERPROFILE\.claude\brain\hub-mcp\connect.mjs"
+node "$env:USERPROFILE\.claude\brain\hub-mcp\connect.mjs" --status
+```
+Optional flags: `--agents claude,opencode,codex,cursor`, `--remove`, `--json`.
 
-## Self-Test
+## Remote Streamable HTTP MCP (ChatGPT / Claude Mobile)
+`action-center/server.mjs` exposes `/mcp` (Streamable HTTP MCP, protected by Bearer token from `ops/.ac-token`, restricted to **5 safe Control-Plane tools** with zero shell execution):
+- `brain_fleet_status`
+- `brain_list_decisions`
+- `brain_resolve_decision`
+- `brain_send_directive`
+- `brain_set_agent_quota`
+
+Expose via **Cloudflare Tunnel** (`cloudflared tunnel --url http://127.0.0.1:4321`, or set `BRAIN_AC_ALLOWED_HOSTS=your.domain.com` for named tunnels) or **Tailscale Funnel** (`tailscale funnel 4321`).
+
+## Self-Tests
 ```powershell
 node hub-mcp/selftest.mjs
+node action-center/mcp-selftest.mjs
 ```
