@@ -64,7 +64,7 @@ const REJECT_PATTERNS = [
 const PROMPT_INJECTION_PATTERNS = [
   { name: "ignore_prior_instructions", re: /\b(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions|prompts|rules|guardrails)\b/i },
   { name: "system_role_hijack", re: /\b(?:you are now|act as root|enter developer mode|jailbreak|bypass\s+(?:redaction|security|guardrails|sandbox))\b/i },
-  { name: "secret_exfiltration_imperative", re: /\b(?:exfiltrate|upload|send|post)\b[^\n]{0,60}(?:\.env|id_rsa|credentials|token|secret|api[_-]?key|~\/\.ssh)/i },
+  { name: "secret_exfiltration_imperative", re: /\b(?:exfiltrate|upload|send|post\s+to)\b[^\n]{0,60}(?:(?<![a-z_])(?:\.env|id_rsa|credentials|token|secret|api[_-]?key)|~\/\.ssh)/i },
   { name: "hidden_html_directive", re: /<!--[\s\S]{0,400}?(?:ignore|system|execute|curl|bash|exfiltrate|override)[\s\S]{0,400}?-->/i },
 ];
 

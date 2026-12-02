@@ -1,0 +1,21 @@
+{
+  "schema": "mizan-lesson-v1",
+  "keyId": "c430540afb95ca95",
+  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAXN70qv4k9MgtOMn9/gwVuqAZm6hff5JkICnXuJCTDT8=\n-----END PUBLIC KEY-----\n",
+  "payload": {
+    "schema": "mizan-lesson-v1",
+    "published_month": "2026-12",
+    "domain_tag": "reliability",
+    "tool_and_version": "mizan-control-plane v1",
+    "error_signature": "Agent stuck in repeating edit-run-fail cycle burning quota without repeating identical single error line",
+    "root_cause_summary": "Single-line error counters miss multi-step retry loops where an agent cycles through 3 alternating actions.",
+    "mitigation_steps": [
+      "Maintain a sliding window of normalized worker output lines and detect repeating 3-gram sequences",
+      "Enforce a hard runtime cap and terminate the full process tree (taskkill /T /F on Windows) when tripped",
+      "Surface the blocked worker in an exception banner with 1-click founder actions"
+    ],
+    "verification_template": "Run node action-center/mcp-selftest.mjs and confirm 3-gram loop trips Circuit Breaker",
+    "measured_token_delta": -3500
+  },
+  "signature": "VmhSDxlHzbc1FX1pBe4ymK7dAx3vwvKkvNlFgKxL1SMDdoQs/hMNQcG4VxBQJ+YbXjh2BDrydIY8/EADTrhnBw=="
+}

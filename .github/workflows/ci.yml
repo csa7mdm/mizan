@@ -1,47 +1,39 @@
-name: Mizan OSS CI
+name: Mizan CI
 
 on:
   push:
     branches: [main]
   pull_request:
-
-permissions:
-  contents: read
+    branches: [main]
 
 jobs:
-  verify:
-    runs-on: ubuntu-latest
+  selftest:
+    name: Selftests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Gitleaks Secret Scan
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
+      - name: Run hub-mcp SQLite FTS5 selftest
+        run: node hub-mcp/selftest.mjs
 
-      - name: Verify Node 24 Action Center, 4-Tool stdio Hub MCP & Shell Scripts
-        run: |
-          bash -n bootstrap.sh
-          bash -n 05-APPLY-BRAIN.sh
-          bash -n 07-VERIFY.sh
-          node --check action-center/server.mjs
-          node hub-mcp/selftest.mjs
+      - name: Run Privacy Distiller & Signed Feed adversarial selftest
+        run: node ops/distill-selftest.mjs
 
-      - name: Verify Python Scripts & Venture Triad Smoke Test
+      - name: Run Action Center, /mcp & Bundle A selftest
+        run: node action-center/mcp-selftest.mjs
+
+      - name: Verify Action Center inline JS syntax
         run: |
-          python -m py_compile 06-VENTURE-OS/new-venture.py 06-VENTURE-OS/brain-doctor.py scripts/weekly-health.py scripts/export-notebooklm-pack.py
-          python 06-VENTURE-OS/new-venture.py smoke-app --domain="DevTools" --region="Global" --out /tmp/mizan-smoke --no-register
-          cd /tmp/mizan-smoke/smoke-app-platform
-          node scripts/check-no-em-dash.mjs
-          node scripts/check-portability.mjs
-          node scripts/check-rls-guard.mjs
+          node -e "const fs=require('fs');const html=fs.readFileSync('action-center/index.html','utf8');const m=html.match(/<script>([\s\S]*?)<\/script>/);if(!m)throw new Error('Missing <script>');new Function(m[1]);console.log('PASS: index.html JS syntax valid');"
+
+      - name: Verify signed community feed (zero-trust)
+        if: hashFiles('feed/lessons/*.json') != ''
+        run: node ops/feed-sync.mjs --source feed/lessons

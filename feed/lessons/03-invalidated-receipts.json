@@ -1,0 +1,21 @@
+{
+  "schema": "mizan-lesson-v1",
+  "keyId": "c430540afb95ca95",
+  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAXN70qv4k9MgtOMn9/gwVuqAZm6hff5JkICnXuJCTDT8=\n-----END PUBLIC KEY-----\n",
+  "payload": {
+    "schema": "mizan-lesson-v1",
+    "published_month": "2026-12",
+    "domain_tag": "verification",
+    "tool_and_version": "mizan-control-plane v1",
+    "error_signature": "Stale green test or review badge after an agent edits a file post-verification",
+    "root_cause_summary": "Agents frequently make a small cleanup edit after running tests, leaving an outdated PASS claim that hides regressions.",
+    "mitigation_steps": [
+      "Stamp every verification result with SHA-256(git HEAD + git status --short + git diff)",
+      "Recompute the tree hash on every state check and flip PASS to STALE automatically on mismatch",
+      "Use an independent read-only verifier model (Builder/Verifier split) on fresh diffs"
+    ],
+    "verification_template": "Run POST /api/projects/verify-diff, edit a file, and confirm GET /api/projects/receipt returns STALE",
+    "measured_token_delta": -1200
+  },
+  "signature": "sym4TwEAMzLZrTNlXKdSANqWrYb6ykcNB4O4WGx5+m0M3OMh2Ve4ArT5xqts7G1sRaWdLqKjgW4ZssUoMZMuDA=="
+}

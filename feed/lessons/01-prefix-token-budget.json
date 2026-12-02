@@ -1,0 +1,21 @@
+{
+  "schema": "mizan-lesson-v1",
+  "keyId": "c430540afb95ca95",
+  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAXN70qv4k9MgtOMn9/gwVuqAZm6hff5JkICnXuJCTDT8=\n-----END PUBLIC KEY-----\n",
+  "payload": {
+    "schema": "mizan-lesson-v1",
+    "published_month": "2026-12",
+    "domain_tag": "tokens",
+    "tool_and_version": "multi-agent-cli 2026",
+    "error_signature": "Fixed prompt prefix > 15000 tokens from eager skill and MCP tool loading",
+    "root_cause_summary": "Stacking dozens of skills or eager-loaded MCP servers inflates every turn's input prefix and degrades instruction adherence.",
+    "mitigation_steps": [
+      "Archive unused skill folders instead of only disabling them in config",
+      "Keep AGENTS.md and CLAUDE.md under 150 lines without auto-generated directory trees",
+      "Expose <= 5 focused tools per MCP server and load playbooks on demand via FTS5"
+    ],
+    "verification_template": "Check GET /api/projects/lint-agents and confirm estimatedPrefixTokens < 15000",
+    "measured_token_delta": -47000
+  },
+  "signature": "wYUTym02dYD7TSTU2lg6gokcK5Tu+JgnPI82lz23eXysOYZEIdzPZ6KHLxP09uNucUddz4+iqJnxkwXZHZ2yAQ=="
+}

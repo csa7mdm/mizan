@@ -1,0 +1,21 @@
+{
+  "schema": "mizan-lesson-v1",
+  "keyId": "c430540afb95ca95",
+  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAXN70qv4k9MgtOMn9/gwVuqAZm6hff5JkICnXuJCTDT8=\n-----END PUBLIC KEY-----\n",
+  "payload": {
+    "schema": "mizan-lesson-v1",
+    "published_month": "2026-12",
+    "domain_tag": "windows-shell",
+    "tool_and_version": "PowerShell 5.1 / Git for Windows",
+    "error_signature": "git commit -F - with PowerShell here-string fails or treats message text as pathspec",
+    "root_cause_summary": "PowerShell 5.1 does not pipe a trailing here-string into git stdin reliably and rejects bash-style && chaining.",
+    "mitigation_steps": [
+      "Write commit messages to a temporary UTF-8 file and pass git commit -F <file>",
+      "Always check git log -1 after committing and never silence git stderr",
+      "Use semicolon + $LASTEXITCODE checks instead of && in PowerShell 5.1 commands"
+    ],
+    "verification_template": "Commit with git commit -F <msgfile> and verify exit code 0 + git log -1",
+    "measured_token_delta": -400
+  },
+  "signature": "JslXfW6uThbOBHm3rOzSvR3mnksoqu+3H/vVbGtUpCb7NU9L6aBCgZA4/1uYrq+bvM1vJWLWhTKMJ4zo3GYsAQ=="
+}

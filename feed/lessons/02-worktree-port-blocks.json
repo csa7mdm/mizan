@@ -1,0 +1,21 @@
+{
+  "schema": "mizan-lesson-v1",
+  "keyId": "c430540afb95ca95",
+  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAXN70qv4k9MgtOMn9/gwVuqAZm6hff5JkICnXuJCTDT8=\n-----END PUBLIC KEY-----\n",
+  "payload": {
+    "schema": "mizan-lesson-v1",
+    "published_month": "2026-12",
+    "domain_tag": "git-worktrees",
+    "tool_and_version": "git 2.45+ / node 24",
+    "error_signature": "EADDRINUSE when running parallel dev servers across git worktrees",
+    "root_cause_summary": "Parallel coding agents share default ports (3000, 5173, 8080) and overwrite each other's builds when sharing a working tree.",
+    "mitigation_steps": [
+      "Isolate each parallel worker in its own git worktree (.mizan-worktrees/<workerId>)",
+      "Assign deterministic 10-port blocks via MIZAN_PORT=4400, 4410, 4420 and release on exit",
+      "Avoid WSL2 /mnt/c and exFAT drives for heavy worktree I/O; use native filesystem paths"
+    ],
+    "verification_template": "Launch 2 workers via POST /api/missions/launch with useWorktree=true and verify distinct portRange",
+    "measured_token_delta": -800
+  },
+  "signature": "DFNKX0E27R3FMGTR2zm6fpRTJi66FoD86Clb2JGk5fPnyPsJc/itsIf4ZFPSHHD2pBvcXkjVh8urYDcqFUREAg=="
+}
