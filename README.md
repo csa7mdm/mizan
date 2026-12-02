@@ -9,6 +9,7 @@
   <p>Orchestrate <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Cursor</strong>, <strong>OpenCode</strong>, and <strong>Antigravity</strong> from one hardened, zero-dependency hub &mdash; with <code>&lt; 3k</code> fixed prefix tokens, a 4-tool <code>stdio</code> SQLite FTS5 MCP server, and zero-token weekly Kaizen audits.</p>
 
   <p>
+    <a href="https://www.npmjs.com/package/mizan-os"><img src="https://img.shields.io/npm/v/mizan-os?style=flat-square&color=cb3837&logo=npm&logoColor=white" alt="npm mizan-os" /></a>
     <a href="https://github.com/csa7mdm/mizan/actions/workflows/ci.yml"><img src="https://github.com/csa7mdm/mizan/actions/workflows/ci.yml/badge.svg" alt="Mizan CI" /></a>
     <img src="https://img.shields.io/badge/Node.js-24%2B%20Zero--Dep-22c55e?style=flat-square&logo=node.js&logoColor=white" alt="Node 24 Zero-Dep" />
     <img src="https://img.shields.io/badge/Fleet-5%20AI%20Agents-38bdf8?style=flat-square" alt="5 AI Agents" />
