@@ -1110,6 +1110,23 @@ async function testBundleAAndDistillPreview() {
     const feedsRes = await rawHttpRequest({ port, method: "GET", reqPath: "/api/feeds", headers: authHeaders });
     assert.equal(feedsRes.status, 200);
     assert.ok(Array.isArray(feedsRes.json.feeds));
+
+    // Phase 5: Enterprise Policy-as-Code (ops/POLICY.json)
+    fs.writeFileSync(
+      path.join(opsDir, "POLICY.json"),
+      JSON.stringify({ disableRemoteMcp: true, requireTrustedKeysForFeeds: true, trustedKeyIds: ["0000000000000000"], maxConcurrentWorkers: 2 }),
+      "utf8"
+    );
+    const mcpBlocked = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/mcp",
+      headers: authHeaders,
+      body: { jsonrpc: "2.0", id: 1, method: "ping" },
+    });
+    assert.equal(mcpBlocked.status, 403, "Remote /mcp must return 403 when disabled by ops/POLICY.json");
+    const stPolicy = await rawHttpRequest({ port, method: "GET", reqPath: "/api/state", headers: authHeaders });
+    assert.equal(stPolicy.json.security.policyLoaded, true);
   } finally {
     proc.kill();
     await new Promise((r) => setTimeout(r, 250));

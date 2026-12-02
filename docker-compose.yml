@@ -1,0 +1,14 @@
+services:
+  mizan-control-plane:
+    build: .
+    container_name: mizan-control-plane
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4321:4321"
+    environment:
+      - BRAIN_ROOT=/data/brain
+      - BRAIN_AC_PORT=4321
+    volumes:
+      - ./data:/data/brain
+    # Air-gapped enterprise mode: uncomment to disable outbound network access
+    # network_mode: "none"

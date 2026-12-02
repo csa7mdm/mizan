@@ -1,0 +1,10 @@
+{
+  "schema": "mizan-enterprise-policy-v1",
+  "description": "Copy to ops/POLICY.json to enforce Enterprise / Air-Gapped guardrails.",
+  "disableRemoteMcp": false,
+  "requireTrustedKeysForFeeds": true,
+  "trustedKeyIds": [
+    "c430540afb95ca95"
+  ],
+  "maxConcurrentWorkers": 3
+}

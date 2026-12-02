@@ -1508,6 +1508,20 @@ function computeLocalRoi(live) {
   };
 }
 
+function loadEnterprisePolicy() {
+  const p = readJson(path.join(OPS_DIR, "POLICY.json"), null);
+  if (!p || typeof p !== "object") return null;
+  return {
+    loaded: true,
+    disableRemoteMcp: Boolean(p.disableRemoteMcp),
+    requireTrustedKeysForFeeds: Boolean(p.requireTrustedKeysForFeeds),
+    trustedKeyIds: Array.isArray(p.trustedKeyIds) ? p.trustedKeyIds.map(String).filter(Boolean) : [],
+    maxConcurrentWorkers: Number.isFinite(Number(p.maxConcurrentWorkers))
+      ? Math.max(1, Math.min(10, Number(p.maxConcurrentWorkers)))
+      : 3,
+  };
+}
+
 function getFullState() {
   runStallWatchdog();
   const board = readJson(path.join(OPS_DIR, "EXECUTION-BOARD.json"), { phases: [] });
@@ -1572,6 +1586,7 @@ function getFullState() {
       hardened: true,
       dnsRebindingGuard: true,
       csrfOriginGuard: true,
+      policyLoaded: Boolean(loadEnterprisePolicy()),
       tailscaleMode: TAILSCALE_MODE,
       tailscaleIp: detectTailscaleIp(),
       pushWebhookConfigured: Boolean(readText(path.join(OPS_DIR, ".notify-webhook")).trim()),
@@ -2065,6 +2080,11 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === "/mcp") {
+      const policy = loadEnterprisePolicy();
+      if (policy?.disableRemoteMcp) {
+        sendJson(res, 403, { error: "Remote /mcp disabled by Enterprise Policy (ops/POLICY.json)" });
+        return;
+      }
       await handleMcpEndpoint(req, res);
       return;
     }
@@ -2339,9 +2359,11 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      const policy = loadEnterprisePolicy();
+      const maxWorkers = policy?.maxConcurrentWorkers || 3;
       const runningCount = Array.from(ACTIVE_WORKERS.values()).filter((w) => w.status === "running").length;
-      if (runningCount + personaIds.length > 3) {
-        sendJson(res, 409, { error: `Concurrency cap reached (max 3 active workers; currently ${runningCount} running)` });
+      if (runningCount + personaIds.length > maxWorkers) {
+        sendJson(res, 409, { error: `Concurrency cap reached (max ${maxWorkers} active workers; currently ${runningCount} running)` });
         return;
       }
 
@@ -2901,10 +2923,19 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       try {
+        const policy = loadEnterprisePolicy();
+        let trustedKeyIds = Array.isArray(body.trustedKeyIds) ? body.trustedKeyIds : null;
+        if (policy?.requireTrustedKeysForFeeds) {
+          if (!policy.trustedKeyIds.length) {
+            sendJson(res, 403, { error: "Enterprise Policy requires trustedKeyIds in ops/POLICY.json" });
+            return;
+          }
+          trustedKeyIds = policy.trustedKeyIds;
+        }
         const resSync = syncCommunityFeed({
           source: target,
           brainRoot: BRAIN_ROOT,
-          trustedKeyIds: Array.isArray(body.trustedKeyIds) ? body.trustedKeyIds : null,
+          trustedKeyIds,
         });
         logActivity({
           category: "control-plane",
