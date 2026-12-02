@@ -48,6 +48,8 @@ if (cmd === "start") {
   process.exit(runNode("action-center/server.mjs", [], extra));
 } else if (cmd === "connect") {
   process.exit(runNode("hub-mcp/connect.mjs", rest));
+} else if (cmd === "mcp") {
+  process.exit(runNode("hub-mcp/index.mjs", rest));
 } else if (cmd === "sync-feed") {
   const args = rest.length ? rest : ["--source", path.join(ROOT, "feed", "lessons")];
   process.exit(runNode("ops/feed-sync.mjs", args));
@@ -64,6 +66,7 @@ if (cmd === "start") {
     "Mizan — Local-First Multi-Agent Control Plane (Zero-Dep Node 24)\n\n" +
       "Commands:\n" +
       "  mizan start                Start hardened Action Center (127.0.0.1:4321)\n" +
+      "  mizan mcp                  Run zero-dep stdio SQLite FTS5 Hub MCP server\n" +
       "  mizan connect [--dry-run]  Auto-wire hub-mcp into Claude Code, OpenCode, Codex, Cursor\n" +
       "  mizan sync-feed [--source] Sync Ed25519-signed community lessons into knowledge/community/\n" +
       "  mizan distill [flags]      Run Fail-Closed Privacy Distiller (--preview/--sign/--verify/--scan-md)\n" +

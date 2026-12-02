@@ -21,6 +21,11 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const SERVER_NAME = "brain-hub";
 const INDEX_PATH = path.resolve(__dirname, "index.mjs");
+const IS_NPX_CACHE =
+  process.env.MIZAN_CONNECT_MODE === "npx" ||
+  /[\\/]_npx[\\/]|[\\/]npm-cache[\\/]/i.test(INDEX_PATH);
+const MCP_CMD = IS_NPX_CACHE ? "npx" : "node";
+const MCP_ARGS = IS_NPX_CACHE ? ["-y", "mizan-os", "mcp"] : [INDEX_PATH];
 const HOME_DIR = process.env.BRAIN_CONNECT_HOME || os.homedir();
 const ALL_AGENTS = ["claude", "opencode", "codex", "cursor"];
 
@@ -103,11 +108,11 @@ function connectClaude(opts) {
   const cfgPath = path.join(HOME_DIR, ".claude.json");
   const { exists, data } = readJsonSafe(cfgPath);
   const current = data?.mcpServers?.[SERVER_NAME];
-  const expected = { type: "stdio", command: "node", args: [INDEX_PATH] };
+  const expected = { type: "stdio", command: MCP_CMD, args: MCP_ARGS };
   const isConnected =
     Boolean(current) &&
-    current.command === "node" &&
-    sameStringArray(current.args, [INDEX_PATH]);
+    current.command === MCP_CMD &&
+    sameStringArray(current.args, MCP_ARGS);
 
   if (opts.status) {
     return { agent: "claude", configPath: cfgPath, connected: isConnected, status: isConnected ? "connected" : "missing" };
@@ -140,7 +145,7 @@ function connectClaude(opts) {
       }
       const addRes = spawnSync(
         claudeCmd,
-        ["mcp", "add", "-s", "user", SERVER_NAME, "--", "node", INDEX_PATH],
+        ["mcp", "add", "-s", "user", SERVER_NAME, "--", MCP_CMD, ...MCP_ARGS],
         { encoding: "utf8", windowsHide: true }
       );
       if (!addRes.error && addRes.status === 0) {
@@ -162,7 +167,7 @@ function connectOpenCode(opts) {
   const usesServersMap = Boolean(data?.mcp?.servers && typeof data.mcp.servers === "object") || !data?.mcp?.[SERVER_NAME];
   const container = usesServersMap ? data?.mcp?.servers : data?.mcp;
   const current = container?.[SERVER_NAME];
-  const expected = { type: "local", command: ["node", INDEX_PATH] };
+  const expected = { type: "local", command: [MCP_CMD, ...MCP_ARGS] };
   const isConnected =
     Boolean(current) &&
     current.type === "local" &&
@@ -227,18 +232,19 @@ function connectCodex(opts) {
   const headerRe = /^\[mcp_servers\.(?:"brain-hub"|'brain-hub'|brain-hub)\]\s*$/;
   const range = findTomlSectionRange(lines, headerRe);
 
+  const desiredArgsToml = MCP_ARGS.map((a) => tomlLiteral(a)).join(", ");
   const desiredLines = [
     `[mcp_servers.${SERVER_NAME}]`,
-    `command = "node"`,
-    `args = [${tomlLiteral(INDEX_PATH)}]`,
+    `command = ${JSON.stringify(MCP_CMD)}`,
+    `args = [${desiredArgsToml}]`,
     `enabled = true`,
   ];
 
   const existingBlock = range ? lines.slice(range.start, range.end).map((l) => l.trim()).filter(Boolean) : [];
   const isConnected =
     range !== null &&
-    existingBlock.some((l) => /^command\s*=\s*["']node["']$/.test(l)) &&
-    existingBlock.some((l) => l.startsWith("args") && l.includes(INDEX_PATH)) &&
+    existingBlock.some((l) => l === `command = ${JSON.stringify(MCP_CMD)}` || l === `command = '${MCP_CMD}'`) &&
+    existingBlock.some((l) => l.startsWith("args") && MCP_ARGS.every((a) => l.includes(a))) &&
     !existingBlock.some((l) => /^enabled\s*=\s*false$/.test(l));
 
   if (opts.status) {
@@ -277,10 +283,10 @@ function connectCursor(opts) {
   const cfgPath = path.join(HOME_DIR, ".cursor", "mcp.json");
   const { exists, data } = readJsonSafe(cfgPath);
   const current = data?.mcpServers?.[SERVER_NAME];
-  const expected = { command: "node", args: [INDEX_PATH] };
+  const expected = { command: MCP_CMD, args: MCP_ARGS };
   const isConnected =
     Boolean(current) &&
-    current.command === "node" &&
+    current.command === MCP_CMD &&
     sameStringArray(current.args, expected.args);
 
   if (opts.status) {
@@ -335,10 +341,10 @@ function main() {
   }
 
   if (opts.json) {
-    console.log(JSON.stringify({ server: SERVER_NAME, indexPath: INDEX_PATH, dryRun: opts.dryRun, results }, null, 2));
+    console.log(JSON.stringify({ server: SERVER_NAME, command: MCP_CMD, args: MCP_ARGS, indexPath: INDEX_PATH, dryRun: opts.dryRun, results }, null, 2));
   } else {
     const mode = opts.status ? "STATUS" : opts.remove ? "REMOVE" : opts.dryRun ? "DRY-RUN" : "CONNECT";
-    console.log(`Brain v2 Hub MCP [${mode}] -> ${INDEX_PATH}`);
+    console.log(`Brain v2 Hub MCP [${mode}] -> ${MCP_CMD} ${MCP_ARGS.join(" ")}`);
     for (const r of results) {
       const extra = r.detail ? ` (${r.detail})` : r.method ? ` (${r.method})` : r.error ? ` — ${r.error}` : "";
       console.log(`  - ${r.agent.padEnd(9)} ${String(r.status).padEnd(14)} ${r.configPath || ""}${extra}`);
