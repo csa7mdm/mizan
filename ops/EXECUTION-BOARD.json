@@ -1,0 +1,19 @@
+{
+  "version": "2.0",
+  "title": "Mizan — Starter Onboarding Board",
+  "updatedAt": "2026-12-02T00:00:00Z",
+  "phases": [
+    {
+      "id": "onboarding",
+      "name": "Getting Started with Mizan",
+      "mode": "Mode 1 (Local Setup)",
+      "status": "in_progress",
+      "tasks": [
+        { "id": "GS-1", "title": "Run bootstrap.ps1 (or 05-APPLY-BRAIN.sh --apply --agents) to sync your fleet", "owner": "You", "status": "pending" },
+        { "id": "GS-2", "title": "Start Action Center (node action-center/server.mjs) and unlock with ops/.ac-token", "owner": "You", "status": "pending" },
+        { "id": "GS-3", "title": "Connect 4-tool stdio hub-mcp to Claude Code / Cursor / OpenCode", "owner": "You", "status": "pending" },
+        { "id": "GS-4", "title": "Run scripts/weekly-health.py to generate your first Skill ROI & prefix baseline", "owner": "You", "status": "pending" }
+      ]
+    }
+  ]
+}

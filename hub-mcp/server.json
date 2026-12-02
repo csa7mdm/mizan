@@ -1,0 +1,10 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "name": "io.github.csa7mdm/brain-v2-hub-mcp",
+  "description": "Zero-dependency stdio-only Local Hub MCP (Node 24 SQLite FTS5) for Brain v2 lessons, shared components, fleet quotas, and decision queue.",
+  "version": "1.0.0",
+  "transport": "stdio",
+  "command": "node",
+  "args": ["index.mjs"],
+  "toolsCount": 4
+}

@@ -1,0 +1,73 @@
+{
+  "updatedAt": "2026-12-02T00:00:00Z",
+  "prefixTargetTokens": 15000,
+  "sessionSoftCeiling": 120000,
+  "sessionHardCeiling": 150000,
+  "agents": [
+    {
+      "id": "antigravity",
+      "name": "Antigravity (agy)",
+      "surface": "Desktop App + Built-in Browser + MCP",
+      "planTier": "capped-pro",
+      "quotaState": "green",
+      "quotaNote": "Lead Coordinator, Browser QA, MCP Ops, Workflows",
+      "resetAt": "",
+      "primaryRole": "Lead Coordinator + Browser QA + MCP Ops",
+      "fallbackChain": ["claude-code", "codex", "opencode"],
+      "entryFile": "~/.gemini/GEMINI.md",
+      "skillsDir": "~/.agents/skills"
+    },
+    {
+      "id": "claude-code",
+      "name": "Claude Code",
+      "surface": "Desktop / Terminal CLI (--worktree)",
+      "planTier": "capped-pro",
+      "quotaState": "green",
+      "quotaNote": "Deep multi-file refactors & isolated worktrees",
+      "resetAt": "",
+      "primaryRole": "Deep Engineering + --worktree Isolation",
+      "fallbackChain": ["antigravity", "codex", "opencode"],
+      "entryFile": "~/.claude/CLAUDE.md",
+      "skillsDir": "~/.claude/skills"
+    },
+    {
+      "id": "codex",
+      "name": "Codex CLI / App",
+      "surface": "Desktop App + CLI",
+      "planTier": "capped-pro",
+      "quotaState": "green",
+      "quotaNote": "Independent second-opinion code & security review",
+      "resetAt": "",
+      "primaryRole": "Second-Opinion Review + Edge-Case Unit Tests",
+      "fallbackChain": ["claude-code", "antigravity", "opencode"],
+      "entryFile": "~/.codex/AGENTS.md",
+      "skillsDir": "~/.codex/skills"
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode (Free Tier)",
+      "surface": "CLI",
+      "planTier": "free-tier",
+      "quotaState": "green",
+      "quotaNote": "$0 offloading for boilerplate, docs, mocks (verify-gated)",
+      "resetAt": "",
+      "primaryRole": "$0 Boilerplate, Templates, Docs & Mechanical Edits",
+      "fallbackChain": ["ollama-local", "antigravity"],
+      "entryFile": "~/.config/opencode/AGENTS.md",
+      "skillsDir": "~/.config/opencode/skills"
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor (Entry Plan)",
+      "surface": "Desktop IDE",
+      "planTier": "tight-entry",
+      "quotaState": "yellow-conserve",
+      "quotaNote": "Tight quota - reserve for surgical IDE edits only",
+      "resetAt": "",
+      "primaryRole": "Surgical IDE Inline Edits & Quick Visual Diffs",
+      "fallbackChain": ["antigravity", "claude-code", "opencode"],
+      "entryFile": "~/.cursor/rules/brain-core.mdc",
+      "skillsDir": "~/.cursor/skills"
+    }
+  ]
+}

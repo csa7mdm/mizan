@@ -1,0 +1,801 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mizan — Local-First Multi-Agent Action Center</title>
+  <style>
+    :root {
+      --bg: #090c12;
+      --surface: #111724;
+      --surface-2: #161f30;
+      --border: #232f46;
+      --text: #eef2f8;
+      --muted: #8ea0bc;
+      --accent: #38bdf8;
+      --gold: #d4a853;
+      --green: #22c55e;
+      --yellow: #f59e0b;
+      --red: #ef4444;
+      --purple: #a855f7;
+      --radius: 12px;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+      --sans: "Inter", "IBM Plex Sans Arabic", system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    .wrap { max-width: 1400px; margin: 0 auto; padding: 20px 24px 56px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 14px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 18px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: linear-gradient(135deg, #1b2438, #090c12);
+      border: 1px solid var(--gold);
+      display: grid; place-items: center; font-weight: 800; color: var(--gold); font-size: 16px;
+    }
+    h1 { margin: 0; font-size: 19px; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); font-size: 12px; font-family: var(--mono); }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button {
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 7px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
+      transition: border-color .15s, background .15s, transform .08s;
+    }
+    button:hover { border-color: var(--accent); background: #1e2940; }
+    button:active { transform: translateY(1px); }
+    button.primary { background: #1d3a6d; border-color: #3665b8; }
+    button.danger { background: rgba(239,68,68,.15); border-color: rgba(239,68,68,.4); color: #fca5a5; }
+    input, select {
+      background: #0d1320; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 11px; font-size: 13px; font-family: var(--sans);
+    }
+    input:focus, select:focus { outline: none; border-color: var(--accent); }
+    .pulse-dot {
+      display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+      background: var(--green); margin-right: 6px; box-shadow: 0 0 0 3px rgba(34,197,94,.2);
+    }
+
+    /* Broadcast Bar */
+    .broadcast-box {
+      background: linear-gradient(180deg, rgba(79,140,255,.08), rgba(168,85,247,.06));
+      border: 1px solid #304770;
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      margin-bottom: 18px;
+    }
+    .broadcast-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .broadcast-row input { flex: 1; min-width: 260px; }
+    .active-bcast {
+      margin-top: 10px; padding: 10px 12px; border-radius: 8px;
+      background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.35);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      font-size: 12.5px;
+    }
+    .active-bcast.urgent { background: rgba(239,68,68,.14); border-color: rgba(239,68,68,.45); }
+
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 12px; margin-bottom: 18px;
+    }
+    .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
+    .kpi-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+    .kpi-val { font-size: 24px; font-weight: 700; margin-top: 4px; font-family: var(--mono); }
+    .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+    .section-title {
+      display: flex; align-items: center; justify-content: space-between;
+      margin: 22px 0 12px; font-size: 15px; font-weight: 700;
+    }
+    .section-title span.hint { font-size: 12px; font-weight: 400; color: var(--muted); }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
+
+    .badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; font-family: var(--mono);
+    }
+    .b-green { background: rgba(34,197,94,.14); color: #4ade80; border: 1px solid rgba(34,197,94,.3); }
+    .b-yellow { background: rgba(245,158,11,.14); color: #fbbf24; border: 1px solid rgba(245,158,11,.3); }
+    .b-red { background: rgba(239,68,68,.14); color: #f87171; border: 1px solid rgba(239,68,68,.3); }
+    .b-blue { background: rgba(79,140,255,.14); color: #7aaaff; border: 1px solid rgba(79,140,255,.3); }
+    .b-purple { background: rgba(168,85,247,.14); color: #d8b4fe; border: 1px solid rgba(168,85,247,.3); }
+    .b-muted { background: rgba(142,160,188,.12); color: var(--muted); border: 1px solid var(--border); }
+
+    /* Hierarchical Project -> Agent Tree */
+    .tree-wrap { display: flex; flex-direction: column; gap: 10px; }
+    .tree-proj {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 12px 14px;
+    }
+    .tree-proj.has-active { border-color: #365c9c; }
+    .tree-proj-head {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .tree-proj-title { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }
+    .tree-proj-path { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .tree-children {
+      margin: 10px 0 0 14px; padding-left: 14px; border-left: 2px solid #263654;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .tree-agent {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px;
+      padding: 9px 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .tree-agent-info { min-width: 200px; }
+    .tree-agent-name { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+    .tree-agent-task { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .tree-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+    .fleet-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
+    .agent-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .agent-name { font-weight: 700; font-size: 14px; }
+    .agent-surface { font-size: 11px; color: var(--muted); }
+    .meter-row { margin-top: 10px; }
+    .meter-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); font-family: var(--mono); }
+    .bar { height: 6px; background: #1c2538; border-radius: 999px; overflow: hidden; margin-top: 4px; }
+    .bar-fill { height: 100%; border-radius: 999px; transition: width .25s ease; }
+
+    .quota-toggles { display: flex; gap: 6px; margin-top: 12px; }
+    .q-btn { flex: 1; padding: 5px 6px; font-size: 11px; border-radius: 6px; opacity: .55; }
+    .q-btn.active { opacity: 1; border-width: 1.5px; }
+    .q-btn.q-green.active { background: rgba(34,197,94,.18); border-color: var(--green); color: #4ade80; }
+    .q-btn.q-yellow.active { background: rgba(245,158,11,.18); border-color: var(--yellow); color: #fbbf24; }
+    .q-btn.q-red.active { background: rgba(239,68,68,.18); border-color: var(--red); color: #f87171; }
+    .agent-note { margin-top: 8px; font-size: 11px; color: var(--muted); }
+    .fallback { margin-top: 6px; font-size: 11px; color: var(--muted); font-family: var(--mono); }
+
+    .two-col { display: grid; grid-template-columns: 1.45fr 1fr; gap: 16px; margin-top: 8px; }
+    @media (max-width: 980px) { .two-col { grid-template-columns: 1fr; } }
+
+    .phase-card { margin-bottom: 12px; }
+    .phase-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+    .phase-name { font-weight: 700; font-size: 14px; }
+    .task-list { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-direction: column; gap: 6px; }
+    .task-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 10px; border-radius: 8px; background: var(--surface-2); border: 1px solid transparent;
+    }
+    .task-row:hover { border-color: var(--border); }
+    .task-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .task-id { font-family: var(--mono); font-size: 11px; color: var(--muted); flex-shrink: 0; }
+    .task-title { font-size: 13px; }
+    .task-title.done { text-decoration: line-through; color: var(--muted); }
+    .task-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .owner-tag { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+
+    .dec-item {
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 10px; padding: 12px; margin-bottom: 10px;
+    }
+    .dec-title { font-weight: 700; font-size: 13px; margin-bottom: 4px; }
+    .dec-ctx { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+    .dec-opts { display: flex; flex-direction: column; gap: 6px; }
+    .dec-opt-btn { text-align: left; padding: 8px 10px; font-weight: 500; line-height: 1.35; }
+
+    .log-box {
+      background: #080b11; border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; font-family: var(--mono); font-size: 11.5px;
+      white-space: pre-wrap; max-height: 260px; overflow: auto; color: #c8d4e6;
+    }
+    .console-wrap { display: none; margin-bottom: 16px; }
+    .console-wrap.open { display: block; }
+
+    /* Intervention Modal */
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(0,0,0,.65);
+      display: none; place-items: center; z-index: 50; padding: 16px;
+    }
+    .modal-bg.open { display: grid; }
+    .modal {
+      width: 100%; max-width: 520px; background: var(--surface);
+      border: 1px solid #35507e; border-radius: 14px; padding: 18px 20px;
+    }
+    .modal h3 { margin: 0 0 6px; font-size: 16px; }
+    .modal-fields { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="logo">M</div>
+        <div>
+          <h1>Mizan &mdash; Multi-Agent Control Plane</h1>
+          <div class="sub"><span class="pulse-dot"></span><span id="metaLine">Connecting to 127.0.0.1:4321...</span></div>
+        </div>
+      </div>
+      <div class="toolbar">
+        <button class="primary" onclick="runAction('verify')">Run Verify</button>
+        <button onclick="runAction('doctor')">Run Doctor</button>
+        <button onclick="runAction('audit')">Run Weekly Audit</button>
+        <button onclick="runAction('sync-dry-run')">Sync Dry-Run</button>
+        <button onclick="openSecurityModal()">Security &amp; Mobile</button>
+        <button onclick="refreshState()">Refresh</button>
+      </div>
+    </header>
+
+    <!-- Fleet-Wide Broadcast Command Bus -->
+    <div class="broadcast-box">
+      <div class="broadcast-row">
+        <span class="badge b-purple">BROADCAST ALL 5 AGENTS</span>
+        <input id="bcastInput" type="text" placeholder="Send one directive to ALL agents (writes to ops/BROADCAST.md + ops/DIRECTIVES.json)..." />
+        <select id="bcastPriority">
+          <option value="normal">Normal</option>
+          <option value="urgent">Urgent</option>
+        </select>
+        <button class="primary" onclick="sendBroadcast()">Broadcast to All</button>
+      </div>
+      <div id="activeBcastWrap"></div>
+    </div>
+
+    <div id="consoleWrap" class="console-wrap card">
+      <div class="phase-head">
+        <strong id="consoleTitle">CLI Output</strong>
+        <button onclick="document.getElementById('consoleWrap').classList.remove('open')">Close</button>
+      </div>
+      <div id="consoleBody" class="log-box"></div>
+    </div>
+
+    <div class="kpi-grid" id="kpiGrid"></div>
+
+    <!-- Hierarchical Projects -> Agents View -->
+    <div class="section-title">
+      <span>Live Hierarchy: Projects &rarr; Active Agents</span>
+      <span class="hint">Click Intervene or Pause on any agent/project node to send a targeted directive</span>
+    </div>
+    <div class="tree-wrap" id="hierarchyWrap"></div>
+
+    <div class="section-title">
+      <span>5-Agent Fleet &amp; Quota Control</span>
+      <span class="hint">Click Green / Yellow / Red to immediately propagate quota state across all Desktop Apps &amp; CLIs</span>
+    </div>
+    <div class="fleet-grid" id="fleetGrid"></div>
+
+    <div class="two-col">
+      <div>
+        <div class="section-title">
+          <span>Execution Board (Phase 0 &rarr; Phase 4)</span>
+          <span class="hint">Click any task status pill to cycle state</span>
+        </div>
+        <div id="boardWrap"></div>
+      </div>
+
+      <div>
+        <div class="section-title">
+          <span>Decision Queue</span>
+          <span class="hint">Writes to ops/DECISIONS.md</span>
+        </div>
+        <div class="card" id="decisionsWrap"></div>
+
+        <div class="section-title">
+          <span>Recent Directives &amp; Interventions</span>
+          <span class="hint">ops/DIRECTIVES.json</span>
+        </div>
+        <div class="card" id="directivesWrap"></div>
+
+        <div class="section-title">
+          <span>Weekly Health, Skill ROI &amp; Model Registry</span>
+          <span class="hint">ops/health-snapshot.json</span>
+        </div>
+        <div class="card" id="healthWrap"></div>
+
+        <div class="section-title">
+          <span>Approved Decisions Log</span>
+        </div>
+        <div id="decisionsLog" class="log-box"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Intervention Modal -->
+  <div id="interveneModal" class="modal-bg">
+    <div class="modal">
+      <h3 id="modalTitle">Intervene</h3>
+      <div class="agent-surface" id="modalSub"></div>
+      <div class="modal-fields">
+        <select id="modalActionType">
+          <option value="NOTE">NOTE — Send instruction / guidance</option>
+          <option value="REDIRECT">REDIRECT — Change focus or priority</option>
+          <option value="SHIFT_MODEL">SHIFT_MODEL — Checkpoint to HANDOFF.md &amp; shift agent</option>
+          <option value="PAUSE">PAUSE — Hold current task immediately</option>
+        </select>
+        <input id="modalMsg" type="text" placeholder="Write your directive..." />
+      </div>
+      <div class="modal-actions">
+        <button onclick="closeModal()">Cancel</button>
+        <button onclick="copyModalPrompt()">Copy for Live Chat</button>
+        <button class="primary" onclick="submitDirective()">Send Directive</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Unlock Modal (Bearer Token Auth) -->
+  <div id="unlockModal" class="modal-bg">
+    <div class="modal">
+      <h3>Unlock Brain v2 Action Center</h3>
+      <div class="agent-surface">Hardened against DNS Rebinding &amp; CSRF. Paste your local token from <code>ops/.ac-token</code> (saved only in this browser).</div>
+      <div class="modal-fields">
+        <input id="unlockTokenInput" type="password" placeholder="Paste token from ~/.claude/brain/ops/.ac-token" />
+      </div>
+      <div class="modal-actions">
+        <button class="primary" onclick="saveUnlockToken()">Unlock</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Security & Mobile Pairing Modal -->
+  <div id="secModal" class="modal-bg">
+    <div class="modal">
+      <h3>Hardened Security &amp; Mobile Control</h3>
+      <div id="secStatusText" class="agent-surface" style="margin-bottom:10px"></div>
+      <div class="modal-fields">
+        <label style="font-size:12px;color:var(--muted)">Optional Push-Only Alert Webhook (e.g. <code>https://ntfy.sh/your-private-topic</code> — sends only Decision ID &amp; title, zero code/secrets):</label>
+        <input id="webhookInput" type="url" placeholder="https://ntfy.sh/..." />
+      </div>
+      <div class="modal-actions">
+        <button onclick="document.getElementById('secModal').classList.remove('open')">Close</button>
+        <button class="danger" onclick="saveWebhook('')">Clear Webhook</button>
+        <button class="primary" onclick="saveWebhook(document.getElementById('webhookInput').value)">Save Webhook</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let STATE = null;
+    let MODAL_CTX = { targetId: "", project: "" };
+
+    // Capture ?token=... once and immediately scrub it from the URL bar
+    (function initTokenFromUrl() {
+      const sp = new URLSearchParams(window.location.search);
+      const t = sp.get("token");
+      if (t) {
+        localStorage.setItem("brain_ac_token", t.trim());
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    })();
+
+    function getToken() {
+      return localStorage.getItem("brain_ac_token") || "";
+    }
+
+    function saveUnlockToken() {
+      const val = document.getElementById("unlockTokenInput").value.trim();
+      if (!val) return;
+      localStorage.setItem("brain_ac_token", val);
+      document.getElementById("unlockTokenInput").value = "";
+      document.getElementById("unlockModal").classList.remove("open");
+      refreshState();
+    }
+
+    async function apiFetch(url, opts = {}) {
+      const headers = { ...(opts.headers || {}), Authorization: "Bearer " + getToken() };
+      const res = await fetch(url, { ...opts, headers, cache: "no-store" });
+      if (res.status === 401) {
+        document.getElementById("unlockModal").classList.add("open");
+        throw new Error("Locked (401) — enter token from ops/.ac-token");
+      }
+      return res;
+    }
+
+    function openSecurityModal() {
+      const sec = STATE?.security || {};
+      const tsLine = sec.tailscaleIp
+        ? `Tailscale IP detected: <code>${esc(sec.tailscaleIp)}</code> (${sec.tailscaleMode ? 'LISTENING' : 'start with BRAIN_AC_TAILSCALE=1 to enable mobile access'})`
+        : `Tailscale not detected on this host (localhost-only mode active).`;
+      document.getElementById("secStatusText").innerHTML =
+        `DNS Rebinding Guard: <strong>ON</strong> &middot; CSRF Origin Guard: <strong>ON</strong> &middot; Bearer Auth: <strong>ON</strong><br/>` +
+        `Push-Only Webhook: <strong>${sec.pushWebhookConfigured ? 'CONFIGURED' : 'OFF'}</strong><br/>${tsLine}`;
+      document.getElementById("secModal").classList.add("open");
+    }
+
+    async function saveWebhook(url) {
+      await apiFetch("/api/security/webhook", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: String(url || "").trim() }),
+      });
+      document.getElementById("secModal").classList.remove("open");
+      await refreshState();
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function statusBadge(st) {
+      const map = {
+        done: ["b-green", "DONE"],
+        running: ["b-green", "RUNNING"],
+        in_progress: ["b-blue", "IN PROGRESS"],
+        waiting: ["b-yellow", "WAITING"],
+        paused: ["b-yellow", "PAUSED"],
+        blocked: ["b-red", "BLOCKED"],
+        pending: ["b-muted", "PENDING"],
+        idle: ["b-muted", "IDLE"],
+        skipped: ["b-muted", "SKIPPED"],
+      };
+      const [cls, label] = map[st] || ["b-muted", st];
+      return `<span class="badge ${cls}">${label}</span>`;
+    }
+
+    function nextTaskStatus(st) {
+      const order = ["pending", "in_progress", "done", "blocked"];
+      return order[(order.indexOf(st) + 1) % order.length];
+    }
+
+    async function refreshState() {
+      try {
+        const res = await apiFetch("/api/state");
+        STATE = await res.json();
+        render();
+      } catch (e) {
+        document.getElementById("metaLine").textContent = "Locked / Disconnected: " + e.message;
+      }
+    }
+
+    function render() {
+      if (!STATE) return;
+      const { board, fleet, decisions, decisionsLog, brain, hierarchy, directives } = STATE;
+      document.getElementById("metaLine").textContent =
+        `Live | ${brain.root} | Last sync ${new Date(STATE.serverTime).toLocaleTimeString()}`;
+
+      // Active Broadcast Banner
+      const ab = directives?.activeBroadcast;
+      document.getElementById("activeBcastWrap").innerHTML = ab
+        ? `<div class="active-bcast ${ab.priority === 'urgent' ? 'urgent' : ''}">
+             <div><strong>ACTIVE BROADCAST (${esc(ab.priority.toUpperCase())}):</strong> ${esc(ab.message)}</div>
+             <div style="display:flex;gap:6px;flex-shrink:0">
+               <button onclick="copyText(${JSON.stringify('[FLEET BROADCAST] ' + ab.message).replace(/"/g, '&quot;')})">Copy</button>
+               <button class="danger" onclick="clearBroadcast()">Clear</button>
+             </div>
+           </div>`
+        : "";
+
+      // KPIs
+      const allTasks = (board.phases || []).flatMap((p) => p.tasks || []);
+      const doneTasks = allTasks.filter((t) => t.status === "done").length;
+      const pct = allTasks.length ? Math.round((doneTasks / allTasks.length) * 100) : 0;
+      const overBudget = (fleet.agents || []).filter((a) => a.metrics?.overBudget).length;
+      const pendingDecs = (decisions.items || []).filter((d) => d.status === "pending").length;
+      const activeSessions = (hierarchy || []).reduce((acc, p) => acc + p.activeCount, 0);
+
+      document.getElementById("kpiGrid").innerHTML = `
+        <div class="kpi">
+          <div class="kpi-label">Brain v2 Progress</div>
+          <div class="kpi-val">${pct}%</div>
+          <div class="kpi-sub">${doneTasks} / ${allTasks.length} tasks completed</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Running Agents</div>
+          <div class="kpi-val" style="color:var(--green)">${activeSessions}</div>
+          <div class="kpi-sub">Across ${brain.projectCount} tracked projects</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Prefix Alerts (&gt;15k)</div>
+          <div class="kpi-val" style="color:${overBudget ? 'var(--red)' : 'var(--green)'}">${overBudget} / ${(fleet.agents || []).length}</div>
+          <div class="kpi-sub">Target: 0 agents over 15k tok</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Lessons Learned</div>
+          <div class="kpi-val">${brain.activeLessons} / ${brain.maxLessons}</div>
+          <div class="kpi-sub">${brain.pendingLessons} pending in queue</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Pending Decisions</div>
+          <div class="kpi-val" style="color:${pendingDecs ? 'var(--yellow)' : 'var(--green)'}">${pendingDecs}</div>
+          <div class="kpi-sub">Human-in-the-loop gate</div>
+        </div>
+      `;
+
+      // Hierarchy: Projects -> Agents
+      document.getElementById("hierarchyWrap").innerHTML = (hierarchy || []).map((pr) => {
+        const handoffBadge = pr.handoff?.exists
+          ? `<span class="badge b-blue">HANDOFF ${pr.handoff.ageHours}h ago</span>`
+          : `<span class="badge b-muted">No HANDOFF</span>`;
+        const unreadBadge = pr.unreadDirectives
+          ? `<span class="badge b-purple">${pr.unreadDirectives} directive(s)</span>`
+          : "";
+        const childrenHtml = pr.sessions.length
+          ? `<div class="tree-children">
+               ${pr.sessions.map((s) => `
+                 <div class="tree-agent">
+                   <div class="tree-agent-info">
+                     <div class="tree-agent-name">
+                       ${esc(s.agentName)}
+                       <span class="badge b-muted">${esc(s.role)}</span>
+                       ${statusBadge(s.status)}
+                     </div>
+                     <div class="tree-agent-task">${esc(s.currentTask)} &middot; branch: <code>${esc(s.branch || 'main')}</code></div>
+                   </div>
+                   <div class="tree-actions">
+                     <button onclick="openModal('${esc(s.agentId)}', '${esc(pr.project)}', 'NOTE')">Intervene</button>
+                     <button onclick="openModal('${esc(s.agentId)}', '${esc(pr.project)}', 'SHIFT_MODEL')">Shift Model</button>
+                     <button class="danger" onclick="openModal('${esc(s.id)}', '${esc(pr.project)}', 'PAUSE')">Pause</button>
+                   </div>
+                 </div>
+               `).join("")}
+             </div>`
+          : `<div class="tree-children"><div class="agent-surface">No active agent session registered on this project.</div></div>`;
+
+        return `
+          <div class="tree-proj ${pr.activeCount ? 'has-active' : ''}">
+            <div class="tree-proj-head">
+              <div>
+                <div class="tree-proj-title">
+                  <span>${esc(pr.project)}</span>
+                  ${pr.activeCount ? `<span class="badge b-green">${pr.activeCount} active</span>` : `<span class="badge b-muted">idle</span>`}
+                  ${handoffBadge}
+                  ${unreadBadge}
+                </div>
+                <div class="tree-proj-path">${esc(pr.path)} &middot; ${esc(pr.stack)}</div>
+              </div>
+              <button onclick="openModal('ALL', '${esc(pr.project)}', 'REDIRECT')">Direct Project</button>
+            </div>
+            ${childrenHtml}
+          </div>
+        `;
+      }).join("");
+
+      // Fleet
+      const target = fleet.prefixTargetTokens || 15000;
+      document.getElementById("fleetGrid").innerHTML = (fleet.agents || []).map((a) => {
+        const m = a.metrics || {};
+        const est = m.estimatedPrefixTokens || 0;
+        const barPct = Math.min(100, Math.round((est / target) * 100));
+        const barColor = m.overBudget ? "var(--red)" : barPct > 75 ? "var(--yellow)" : "var(--green)";
+        const syncBadge = m.entryExists
+          ? `<span class="badge b-green">SYNCED</span>`
+          : `<span class="badge b-red">NOT SYNCED</span>`;
+        return `
+          <div class="card">
+            <div class="agent-head">
+              <div>
+                <div class="agent-name">${esc(a.name)}</div>
+                <div class="agent-surface">${esc(a.surface)} &middot; ${esc(a.planTier)}</div>
+              </div>
+              ${syncBadge}
+            </div>
+            <div class="meter-row">
+              <div class="meter-meta">
+                <span>Est. Prefix: ${est.toLocaleString()} / ${target.toLocaleString()} tok</span>
+                <span>${m.skillCount ?? 0} skills</span>
+              </div>
+              <div class="bar"><div class="bar-fill" style="width:${barPct}%;background:${barColor}"></div></div>
+            </div>
+            <div class="quota-toggles">
+              <button class="q-btn q-green ${a.quotaState === 'green' ? 'active' : ''}" onclick="setQuota('${esc(a.id)}','green')">Green</button>
+              <button class="q-btn q-yellow ${a.quotaState === 'yellow-conserve' ? 'active' : ''}" onclick="setQuota('${esc(a.id)}','yellow-conserve')">Yellow</button>
+              <button class="q-btn q-red ${a.quotaState === 'red-exhausted' ? 'active' : ''}" onclick="setQuota('${esc(a.id)}','red-exhausted')">Red</button>
+            </div>
+            <div class="agent-note">${esc(a.quotaNote || a.primaryRole)}</div>
+            <div class="fallback">Fallback: ${(a.fallbackChain || []).join(" -> ")}</div>
+          </div>
+        `;
+      }).join("");
+
+      // Execution Board
+      document.getElementById("boardWrap").innerHTML = (board.phases || []).map((p) => {
+        const tasks = p.tasks || [];
+        const pDone = tasks.filter((t) => t.status === "done").length;
+        const pPct = tasks.length ? Math.round((pDone / tasks.length) * 100) : 0;
+        return `
+          <div class="card phase-card">
+            <div class="phase-head">
+              <div>
+                <div class="phase-name">${esc(p.name)}</div>
+                <div class="agent-surface">${esc(p.mode)} &middot; ${pDone}/${tasks.length} done</div>
+              </div>
+              ${statusBadge(p.status)}
+            </div>
+            <div class="bar"><div class="bar-fill" style="width:${pPct}%;background:var(--accent)"></div></div>
+            <ul class="task-list">
+              ${tasks.map((t) => `
+                <li class="task-row">
+                  <div class="task-left">
+                    <span class="task-id">${esc(t.id)}</span>
+                    <span class="task-title ${t.status === 'done' ? 'done' : ''}">${esc(t.title)}</span>
+                  </div>
+                  <div class="task-right">
+                    <span class="owner-tag">${esc(t.owner)}</span>
+                    <button style="padding:3px 8px;border:none;background:transparent" onclick="cycleTask('${esc(p.id)}','${esc(t.id)}','${esc(t.status)}')">
+                      ${statusBadge(t.status)}
+                    </button>
+                  </div>
+                </li>
+              `).join("")}
+            </ul>
+          </div>
+        `;
+      }).join("");
+
+      // Decisions
+      const pending = (decisions.items || []).filter((d) => d.status === "pending");
+      document.getElementById("decisionsWrap").innerHTML = pending.length
+        ? pending.map((d) => `
+            <div class="dec-item">
+              <div class="dec-title">${esc(d.id)}: ${esc(d.title)}</div>
+              <div class="dec-ctx">${esc(d.context)}</div>
+              <div class="dec-opts">
+                ${(d.options || []).map((opt) => `
+                  <button class="dec-opt-btn" onclick="resolveDecision('${esc(d.id)}', ${JSON.stringify(opt).replace(/"/g, '&quot;')})">
+                    Approve: ${esc(opt)}
+                  </button>
+                `).join("")}
+              </div>
+            </div>
+          `).join("")
+        : `<div class="agent-surface">No pending decisions. Fleet is clear to proceed.</div>`;
+
+      // Recent Directives
+      const dirItems = (directives?.items || []).slice(0, 6);
+      document.getElementById("directivesWrap").innerHTML = dirItems.length
+        ? dirItems.map((d) => `
+            <div class="dec-item" style="margin-bottom:8px">
+              <div class="phase-head" style="margin-bottom:4px">
+                <span class="badge ${d.actionType === 'BROADCAST' ? 'b-purple' : d.actionType === 'PAUSE' ? 'b-red' : 'b-blue'}">${esc(d.actionType)} &rarr; ${esc(d.targetId)}</span>
+                ${d.status === 'unread' ? `<button style="padding:2px 7px" onclick="ackDirective('${esc(d.id)}')">Ack</button>` : `<span class="badge b-muted">acked</span>`}
+              </div>
+              <div style="font-size:12.5px">${esc(d.message)}</div>
+              <div class="agent-surface" style="margin-top:3px">${esc(d.project)} &middot; ${new Date(d.createdAt).toLocaleTimeString()}</div>
+            </div>
+          `).join("")
+        : `<div class="agent-surface">No directives sent yet. Use Broadcast or Intervene above.</div>`;
+
+      document.getElementById("decisionsLog").textContent = decisionsLog || "(empty)";
+
+      // Weekly Health Snapshot (Skill ROI + Model Registry)
+      const hs = STATE.healthSnapshot;
+      if (!hs) {
+        document.getElementById("healthWrap").innerHTML =
+          `<div class="agent-surface">No snapshot yet. Click <strong>Run Weekly Audit</strong> above.</div>`;
+      } else {
+        const m = hs.models || {};
+        const sr = hs.skillRoi || {};
+        const topSkills = (sr.activeSkills || []).slice(0, 6);
+        document.getElementById("healthWrap").innerHTML = `
+          <div class="agent-surface" style="margin-bottom:8px">
+            Snapshot: <code>${new Date(hs.generatedAt).toLocaleString()}</code> &middot;
+            OpenCode Primary: <code>${esc(m.opencodePrimary || 'n/a')}</code>
+            ${(m.deprecated || []).length ? `<span class="badge b-red">${m.deprecated.length} deprecated</span>` : `<span class="badge b-green">models ok</span>`}
+          </div>
+          <div style="font-size:12px;font-weight:700;margin-bottom:4px">Top Skills (30d ROI across ${sr.sessionsScanned || 0} sessions):</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+            ${topSkills.map((s) => `<span class="badge ${s.uses30d ? 'b-blue' : 'b-muted'}">${esc(s.name)}: ${s.uses30d}x</span>`).join("")}
+          </div>
+          <div style="font-size:12px;font-weight:700;margin-bottom:4px">Recommendations:</div>
+          <ul style="margin:0;padding-left:16px;font-size:12px;color:var(--muted)">
+            ${(hs.recommendations || []).map((r) => `<li>${esc(r)}</li>`).join("")}
+          </ul>
+        `;
+      }
+    }
+
+    function openModal(targetId, project, defaultAction) {
+      MODAL_CTX = { targetId, project };
+      document.getElementById("modalTitle").textContent = `Intervene -> ${targetId}`;
+      document.getElementById("modalSub").textContent = `Project: ${project} (writes to ops/DIRECTIVES.json)`;
+      document.getElementById("modalActionType").value = defaultAction || "NOTE";
+      document.getElementById("modalMsg").value = "";
+      document.getElementById("interveneModal").classList.add("open");
+      document.getElementById("modalMsg").focus();
+    }
+
+    function closeModal() {
+      document.getElementById("interveneModal").classList.remove("open");
+    }
+
+    function copyText(txt) {
+      navigator.clipboard?.writeText(txt).catch(() => {});
+    }
+
+    function copyModalPrompt() {
+      const act = document.getElementById("modalActionType").value;
+      const msg = document.getElementById("modalMsg").value.trim() || "(no message)";
+      copyText(`[ACTION CENTER ${act} | ${MODAL_CTX.project} -> ${MODAL_CTX.targetId}] ${msg}`);
+    }
+
+    async function submitDirective() {
+      const actionType = document.getElementById("modalActionType").value;
+      const message = document.getElementById("modalMsg").value.trim();
+      if (!message) return;
+      await apiFetch("/api/directives/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetId: MODAL_CTX.targetId, project: MODAL_CTX.project, actionType, message }),
+      });
+      closeModal();
+      await refreshState();
+    }
+
+    async function sendBroadcast() {
+      const message = document.getElementById("bcastInput").value.trim();
+      const priority = document.getElementById("bcastPriority").value;
+      if (!message) return;
+      await apiFetch("/api/directives/broadcast", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message, priority }),
+      });
+      document.getElementById("bcastInput").value = "";
+      await refreshState();
+    }
+
+    async function clearBroadcast() {
+      await apiFetch("/api/directives/clear-broadcast", { method: "POST" });
+      await refreshState();
+    }
+
+    async function ackDirective(id) {
+      await apiFetch("/api/directives/ack", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      await refreshState();
+    }
+
+    async function setQuota(agentId, quotaState) {
+      await apiFetch("/api/fleet/quota", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agentId, quotaState }),
+      });
+      await refreshState();
+    }
+
+    async function cycleTask(phaseId, taskId, currentStatus) {
+      await apiFetch("/api/board/task", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phaseId, taskId, status: nextTaskStatus(currentStatus) }),
+      });
+      await refreshState();
+    }
+
+    async function resolveDecision(id, selectedOption) {
+      await apiFetch("/api/decisions/resolve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, selectedOption }),
+      });
+      await refreshState();
+    }
+
+    async function runAction(action) {
+      const wrap = document.getElementById("consoleWrap");
+      const title = document.getElementById("consoleTitle");
+      const body = document.getElementById("consoleBody");
+      wrap.classList.add("open");
+      title.textContent = `Running: ${action}...`;
+      body.textContent = "Executing local CLI (0 LLM tokens)...";
+      try {
+        const res = await apiFetch("/api/actions/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action }),
+        });
+        const data = await res.json();
+        title.textContent = `${action} — exit ${data.exitCode} (${data.durationMs}ms)`;
+        body.textContent = data.output || "(no output)";
+        await refreshState();
+      } catch (e) {
+        title.textContent = `${action} — failed`;
+        body.textContent = e.message;
+      }
+    }
+
+    refreshState();
+    setInterval(refreshState, 5000);
+  </script>
+</body>
+</html>

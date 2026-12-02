@@ -1,0 +1,57 @@
+{
+  "version": "2.0",
+  "lastVerifiedAt": "2026-12-02",
+  "verificationCommand": "opencode models",
+  "refreshPolicy": {
+    "cadence": "weekly",
+    "autoFallbackOnDeprecatedFreeTier": true,
+    "requireFounderApprovalForPaidLeadChange": true,
+    "privacyRule": "Prefer zero-data-retention free models (deepseek-v4.1-flash-free, hy4-flash-free) or local Ollama for proprietary code."
+  },
+  "fleetModels": {
+    "antigravity": {
+      "lead": "gemini-4-neon (medium)",
+      "subagentDefault": "flash",
+      "subagentLight": "flash_lite",
+      "browserSubagent": "flash",
+      "tier": "capped-pro"
+    },
+    "claude-code": {
+      "lead": "opus",
+      "implementation": "sonnet",
+      "triageSearch": "haiku",
+      "tier": "capped-pro"
+    },
+    "codex": {
+      "reviewAndTests": "codex-default (desktop bundled codex.exe preferred over npm if model rejected)",
+      "tier": "capped-pro"
+    },
+    "opencode": {
+      "primary": "opencode/deepseek-v4.1-flash-free",
+      "fallbacks": [
+        "opencode/hy4-flash-free",
+        "opencode/nemotron-3.5-lightning-free",
+        "opencode/mimo-v2.6-flash-free",
+        "opencode/flint-40b-free"
+      ],
+      "criteria": [
+        "free-tier",
+        "zero-data-retention-preferred",
+        "fast-tool-calling"
+      ],
+      "tier": "free-tier"
+    },
+    "cursor": {
+      "primary": "auto / fast-composer",
+      "tier": "tight-entry",
+      "conservationRule": "Surgical IDE edits only; never use for bulk boilerplate or long autonomous loops."
+    },
+    "ollama-local": {
+      "summaryAndCompression": "ollama/qwen3.5:4b",
+      "localCoding": "ollama/qwen2.5-coder:7b",
+      "reasoning": "ollama/deepseek-r1:7b",
+      "general": "ollama/mimo-v2.6:9b",
+      "tier": "local-zero-cost"
+    }
+  }
+}

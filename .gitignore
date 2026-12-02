@@ -1,0 +1,13 @@
+__pycache__/
+*.log
+*.bak-*
+brain-backup-*/
+.env*
+auth.json
+*credentials*
+ops/.ac-token
+ops/.notify-webhook
+ops/*.sqlite*
+ops/health-snapshot.json
+07-WEEKLY-OS-HEALTH.md
+_scratch/

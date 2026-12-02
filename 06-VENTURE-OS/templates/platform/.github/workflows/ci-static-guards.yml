@@ -1,0 +1,41 @@
+name: Static Security & Quality Guards
+
+on:
+  push:
+    branches: [main, lab]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  static-guards:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Gitleaks Secret Scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Deterministic Brand, Portability & RLS Guards
+        run: |
+          node scripts/check-no-em-dash.mjs
+          node scripts/check-portability.mjs
+          node scripts/check-rls-guard.mjs
+
+      - name: Fast Security Lint (oxlint) & Supply Chain Audit
+        if: hashFiles('package.json') != ''
+        run: |
+          npx --yes oxlint@latest .
+          if [ -f pnpm-lock.yaml ]; then
+            corepack enable
+            pnpm audit --audit-level=high
+          fi

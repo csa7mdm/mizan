@@ -1,0 +1,15 @@
+{
+  "updatedAt": "2026-12-02T00:00:00Z",
+  "sessions": [
+    {
+      "id": "sess-example-lead",
+      "project": "Example Web App",
+      "agentId": "antigravity",
+      "role": "Lead Coordinator",
+      "status": "idle",
+      "currentTask": "Ready for Pre-Flight Kickoff Gate",
+      "branch": "main",
+      "updatedAt": "2026-12-02T00:00:00Z"
+    }
+  ]
+}

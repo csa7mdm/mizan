@@ -1,0 +1,19 @@
+{
+  "updatedAt": "2026-12-02T00:00:00Z",
+  "items": [
+    {
+      "id": "DEC-001",
+      "project": "mizan-onboarding",
+      "title": "Choose your default weekly audit cadence",
+      "context": "scripts/weekly-health.py runs at 0 LLM tokens to track 5-agent prefix budgets, 30-day Skill ROI, and free-tier model deprecations.",
+      "recommendation": "Schedule automatically every Sunday at 09:00 via bootstrap.ps1",
+      "options": [
+        "Automated weekly schedule (Sundays 09:00) (Recommended)",
+        "Run manually from Action Center toolbar"
+      ],
+      "status": "pending",
+      "selectedOption": null,
+      "resolvedAt": null
+    }
+  ]
+}
