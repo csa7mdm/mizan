@@ -1982,6 +1982,26 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "GET" && url.pathname.startsWith("/plugins/")) {
+      const file = url.pathname.slice("/plugins/".length);
+      if (!/^[a-z0-9_-]+\.js$/i.test(file)) {
+        sendJson(res, 400, { error: "Invalid plugin filename" });
+        return;
+      }
+      const pluginPath = path.join(__dirname, "plugins", file);
+      if (!fs.existsSync(pluginPath)) {
+        sendJson(res, 404, { error: "Plugin not found" });
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/javascript; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      res.end(readText(pluginPath));
+      return;
+    }
+
     if (url.pathname.startsWith("/api/") && !isAuthorized(req)) {
       sendJson(res, 401, { error: "Unauthorized: valid Bearer token required (see ops/.ac-token)" });
       return;

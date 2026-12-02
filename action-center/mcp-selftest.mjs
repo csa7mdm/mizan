@@ -1076,6 +1076,13 @@ async function testBundleAAndDistillPreview() {
       headers: authHeaders,
     });
     assert.equal(onbAfter.json.projectsCount, 2);
+
+    // Phase 3: Layout Plugin serving + path traversal guard
+    const pluginOk = await rawHttpRequest({ port, method: "GET", reqPath: "/plugins/atc-grid.js" });
+    assert.equal(pluginOk.status, 200);
+    assert.ok(String(pluginOk.text || "").includes('registerLayout("atc"'));
+    const pluginBad = await rawHttpRequest({ port, method: "GET", reqPath: "/plugins/..%2Fserver.mjs" });
+    assert.equal(pluginBad.status, 400, "Plugin path traversal must be blocked with 400");
   } finally {
     proc.kill();
     await new Promise((r) => setTimeout(r, 250));

@@ -244,8 +244,8 @@
         <button id="langBtn" class="primary" onclick="toggleLang()" title="Switch EN / عربي مصري">عربي</button>
         <select id="layoutSelect" title="Layout Plugin Registry" onchange="switchLayout(this.value)">
           <option value="aperture">Layout: Aperture Mix</option>
+          <option value="atc">Plugin: Air-Traffic Ops (Grid)</option>
           <option value="workbench" disabled>Plugin: Linear Workbench (Pro)</option>
-          <option value="atc" disabled>Plugin: Air-Traffic Ops (Pro)</option>
           <option value="tiling" disabled>Plugin: Multi-Pane Tiling (Pro)</option>
           <option value="rooms" disabled>Plugin: Team Rooms (Pro)</option>
         </select>
@@ -589,6 +589,9 @@
     function switchLayout(id) {
       if (window.MizanLayouts[id]) {
         ACTIVE_LAYOUT = id;
+        localStorage.setItem("mizan_layout", id);
+        const sel = document.getElementById("layoutSelect");
+        if (sel) sel.value = id;
         render();
       }
     }
@@ -1531,6 +1534,18 @@
     refreshState(false);
     setInterval(() => refreshState(true), 4000);
     setInterval(refreshSelectedLog, 2000);
+  </script>
+  <script src="/plugins/atc-grid.js"></script>
+  <script>
+    (function restoreSavedLayout() {
+      const saved = localStorage.getItem("mizan_layout");
+      if (saved && window.MizanLayouts && window.MizanLayouts[saved]) {
+        ACTIVE_LAYOUT = saved;
+        const sel = document.getElementById("layoutSelect");
+        if (sel) sel.value = saved;
+        if (STATE) render();
+      }
+    })();
   </script>
 </body>
 </html>
