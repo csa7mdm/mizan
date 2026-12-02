@@ -69,7 +69,7 @@ If you use **Claude Code + Cursor + Codex + OpenCode + Antigravity** together, c
 
 **Prerequisites:** Node.js `24+` (uses built-in `node:sqlite` FTS5 &mdash; zero `npm install` needed!) and Python `3.10+`.
 
-### Option A: Fresh Windows 11 Machine (Zero-AI Bootstrapper)
+### Option A: Windows 11 (Zero-AI Bootstrapper)
 ```powershell
 git clone https://github.com/csa7mdm/mizan.git "$env:USERPROFILE\.claude\brain"
 cd "$env:USERPROFILE\.claude\brain"
@@ -78,7 +78,16 @@ cd "$env:USERPROFILE\.claude\brain"
 powershell -ExecutionPolicy Bypass -File .\bootstrap.ps1 -InstallAgents
 ```
 
-### Option B: Any Machine (Instant Run — Zero Dependencies)
+### Option B: macOS / Linux (Zero-AI Bootstrapper)
+```bash
+git clone https://github.com/csa7mdm/mizan.git ~/.claude/brain
+cd ~/.claude/brain
+
+# Installs missing prerequisites (brew/apt) + optional CLI agents + syncs fleet + weekly cron audit
+bash bootstrap.sh --install-agents
+```
+
+### Option C: Instant Run (Zero Dependencies — Already Have Node 24 + Python 3)
 ```bash
 git clone https://github.com/csa7mdm/mizan.git ~/.claude/brain
 cd ~/.claude/brain

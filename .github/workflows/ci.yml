@@ -29,8 +29,11 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Verify Node 24 Action Center & 4-Tool stdio Hub MCP
+      - name: Verify Node 24 Action Center, 4-Tool stdio Hub MCP & Shell Scripts
         run: |
+          bash -n bootstrap.sh
+          bash -n 05-APPLY-BRAIN.sh
+          bash -n 07-VERIFY.sh
           node --check action-center/server.mjs
           node hub-mcp/selftest.mjs
 
