@@ -291,10 +291,11 @@
         <label style="font-size:12px;color:#7dd3fc;display:flex;align-items:center;gap:6px;margin-top:4px">
           <input id="mUseWorktree" type="checkbox" checked /> Isolate each worker in its own Git Worktree (prevents file conflicts)
         </label>
+        <div id="mLaunchStatus" style="display:none;font-size:12px;padding:8px 10px;border-radius:8px;margin-top:6px;border:1px solid var(--border);background:rgba(15,23,42,.8)"></div>
       </div>
       <div class="modal-actions">
         <button onclick="closeModal('missionModal')">Cancel</button>
-        <button class="gold" onclick="submitMission()">Launch</button>
+        <button id="mLaunchBtn" class="gold" onclick="submitMission()">Launch</button>
       </div>
     </div>
   </div>
@@ -596,12 +597,34 @@
       }
     }
 
+    let TOAST_MSG = "";
+    let TOAST_KIND = "info";
+    function showToast(msg, kind = "info") {
+      TOAST_MSG = msg;
+      TOAST_KIND = kind;
+      render();
+      clearTimeout(window.__mizanToastTimer);
+      window.__mizanToastTimer = setTimeout(() => { TOAST_MSG = ""; render(); }, 7000);
+    }
+
+    function formatElapsed(iso) {
+      if (!iso) return "";
+      const sec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+      if (sec < 60) return `${sec}s`;
+      const min = Math.floor(sec / 60);
+      if (min < 60) return `${min}m`;
+      return `${Math.floor(min / 60)}h ${min % 60}m`;
+    }
+
     function selectProject(name) {
       SELECTED_PROJECT = name;
       SELECTED_AGENT_ID = null;
       LAST_LOG_TEXT = "";
       render();
       refreshSelectedLog();
+      if (window.innerWidth <= 920) {
+        setTimeout(() => document.getElementById("projectCockpit")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+      }
     }
 
     function selectAgent(id) {
@@ -894,6 +917,8 @@
 
     let DISTILL_RESULT = null;
     let FEED_SYNC_MSG = "";
+    let ROUTER_MSG = "";
+    let ROUTE_TEST_RESULT = null;
     const LOADED_PLUGIN_URLS = new Set();
 
     function syncLayoutPlugins(plugins = []) {
@@ -936,6 +961,33 @@
         await refreshState(false);
       } catch (err) {
         FEED_SYNC_MSG = "Error: " + err.message;
+        render();
+      }
+    }
+
+    async function refreshRouterIntelUi() {
+      ROUTER_MSG = LANG === "ar" ? "جاري فحص النماذج الحية وتحديث جدول التوجيه..." : "Probing live catalogs & updating router intel...";
+      render();
+      try {
+        const res = await api("/api/router/refresh", { method: "POST", body: JSON.stringify({}) });
+        const s = res.summary || {};
+        ROUTER_MSG = LANG === "ar"
+          ? `تم التحديث (${s.openRouterModels || 0} نموذج في OpenRouter · قرارات تبديل مقترحة: ${s.queuedDecisions || 0})`
+          : `Updated (${s.openRouterModels || 0} OpenRouter models · queued swap proposals: ${s.queuedDecisions || 0})`;
+        await refreshState(false);
+      } catch (err) {
+        ROUTER_MSG = "Error: " + err.message;
+        render();
+      }
+    }
+
+    async function testCapabilityRouteUi(capability) {
+      try {
+        const res = await api("/api/route", { method: "POST", body: JSON.stringify({ capability }) });
+        ROUTE_TEST_RESULT = res;
+        render();
+      } catch (err) {
+        ROUTE_TEST_RESULT = { ok: false, capability, error: err.message };
         render();
       }
     }
@@ -1005,21 +1057,72 @@
     }
 
     async function submitMission() {
+      const btn = document.getElementById("mLaunchBtn");
+      const statusBox = document.getElementById("mLaunchStatus");
+      if (btn?.disabled) return;
       const sel = document.getElementById("mProject");
       const project = sel.value;
       const projectPath = sel.selectedOptions[0]?.dataset?.path || "";
       const goal = document.getElementById("mGoal").value.trim();
       const personaIds = Array.from(document.querySelectorAll("#mPersonas input:checked")).map((i) => i.value);
       const useWorktree = Boolean(document.getElementById("mUseWorktree")?.checked);
-      if (!goal || !personaIds.length) return;
-      const res = await api("/api/missions/launch", { method: "POST", body: JSON.stringify({ project, projectPath, goal, personaIds, useWorktree }) });
-      closeModal("missionModal");
-      SELECTED_PROJECT = project;
-      if (res.launched?.[0]?.id) SELECTED_AGENT_ID = res.launched[0].id;
-      DRAWER_OPEN = true;
-      setMode("operate");
-      await refreshState();
-      await refreshSelectedLog();
+      if (!goal || !personaIds.length) {
+        if (statusBox) {
+          statusBox.style.display = "block";
+          statusBox.style.color = "#fca5a5";
+          statusBox.textContent = "Enter a goal and select 1-3 personas first.";
+        }
+        return;
+      }
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = LANG === "ar" ? "جاري التشغيل..." : "Launching...";
+      }
+      if (statusBox) {
+        statusBox.style.display = "block";
+        statusBox.style.color = "#7dd3fc";
+        statusBox.textContent = `Launching ${personaIds.length} worker(s) on ${project}...`;
+      }
+      try {
+        const res = await api("/api/missions/launch", { method: "POST", body: JSON.stringify({ project, projectPath, goal, personaIds, useWorktree }) });
+        const launchedCount = (res.launched || []).length;
+        const errList = res.errors || [];
+        if (launchedCount > 0) {
+          if (statusBox) statusBox.style.display = "none";
+          closeModal("missionModal");
+          SELECTED_PROJECT = project;
+          SELECTED_AGENT_ID = res.launched[0].id;
+          DRAWER_OPEN = true;
+          setMode("operate");
+          await refreshState();
+          await refreshSelectedLog();
+          const errNote = errList.length ? ` (${errList.length} failed: ${errList.map((e) => e.personaName || e.personaId).join(", ")})` : "";
+          showToast(
+            LANG === "ar"
+              ? `تم تشغيل ${launchedCount} وكيل معزول على ${project}${errNote}`
+              : `Launched ${launchedCount} isolated worker(s) on ${project}${errNote}`,
+            errList.length ? "warn" : "ok"
+          );
+          setTimeout(() => document.getElementById("liveAgentDrawer")?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 120);
+        } else {
+          if (statusBox) {
+            statusBox.style.display = "block";
+            statusBox.style.color = "#fca5a5";
+            statusBox.textContent = res.error || "No workers launched. Check runner CLI availability.";
+          }
+        }
+      } catch (err) {
+        if (statusBox) {
+          statusBox.style.display = "block";
+          statusBox.style.color = "#fca5a5";
+          statusBox.textContent = `Launch error: ${err.message}`;
+        }
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "Launch";
+        }
+      }
     }
     function openSecurityModal() {
       const sec = STATE?.security || {};
@@ -1065,11 +1168,14 @@
           method: "POST",
           body: JSON.stringify({ project, path: projPath, stack }),
         });
-        msg.textContent = `Added '${project}'!`;
+        SELECTED_PROJECT = project;
+        SELECTED_AGENT_ID = null;
+        msg.innerHTML = `Added '<strong>${esc(project)}</strong>'! <button class="primary" style="margin-inline-start:6px;padding:2px 8px;font-size:11px" onclick="localStorage.setItem('mizan_wizard_dismissed','1');closeModal('setupModal');selectProject(${JSON.stringify(project).replace(/"/g, '&quot;')});setTimeout(()=>document.querySelector('.proj-item.active')?.scrollIntoView({behavior:'smooth',block:'center'}),60)">Open Project &rarr;</button>`;
         document.getElementById("wizProjName").value = "";
         document.getElementById("wizProjPath").value = "";
         await refreshState(false);
         await openSetupWizard();
+        setTimeout(() => document.querySelector(".proj-item.active")?.scrollIntoView({ behavior: "smooth", block: "center" }), 80);
       } catch (err) {
         msg.textContent = "Error: " + err.message;
       }
@@ -1107,17 +1213,20 @@
         const board = state.projectBoards?.[proj.project] || { phases: [] };
         const projNode = (state.hierarchy || []).find((h) => h.project === proj.project) || { sessions: [], activeCount: 0 };
         const projWorkers = (state.missionWorkers || []).filter((w) => w.project.toLowerCase() === proj.project.toLowerCase());
+        const hasClaudeWorker = projWorkers.some((w) => w.cliRunner === "claude");
         const combinedAgents = [
           ...projWorkers.map((w) => ({
             id: w.id,
-            label: `${w.personaName} (${w.cliRunner})${w.portRange ? ` [:${w.portRange}]` : ""}`,
+            label: `${w.personaName} (${w.cliRunner})${w.worktreePath ? " · Isolated Branch" : ""}`,
+            tooltip: w.worktreePath ? "Editing a safe copy — your main branch stays untouched until you click Merge." : (w.portRange ? `Port block :${w.portRange}` : ""),
             status: w.status,
             tool: w.cliRunner,
             isWorker: true,
           })),
           ...(projNode.sessions || [])
             .filter((s) => !projWorkers.some((w) => w.id === s.id))
-            .map((s) => ({ id: s.id, label: s.role || s.agentName || s.agentId, status: s.status, tool: s.lastTool || s.branch || "", isWorker: false })),
+            .filter((s) => !(hasClaudeWorker && s.agentId === "claude-code" && (String(s.id || "").startsWith("CC-") || s.branch === "live-cc")))
+            .map((s) => ({ id: s.id, label: s.role || s.agentName || s.agentId, tooltip: s.currentTask || "", status: s.status, tool: s.lastTool || s.branch || "", isWorker: false })),
         ];
         const receipt = state.projectReceipts?.[proj.project] || null;
         const receiptBadgeHtml = receipt
@@ -1143,8 +1252,10 @@
 
         // Split active vs completed tasks
         let completedCount = 0;
+        let totalTasksCount = 0;
         const phasesHtml = (board.phases || []).map((ph) => {
           const all = ph.tasks || [];
+          totalTasksCount += all.length;
           const done = all.filter((t) => t.status === "done");
           completedCount += done.length;
           const visible = SHOW_COMPLETED ? all : all.filter((t) => t.status !== "done");
@@ -1193,7 +1304,54 @@
               }).join("")}
             </aside>
 
-            <section>
+            <section id="projectCockpit">
+              ${TOAST_MSG ? `
+                <div class="phase-box" style="margin-bottom:10px;border-color:${TOAST_KIND === "warn" ? "rgba(245,158,11,.55)" : "rgba(34,197,94,.5)"};background:${TOAST_KIND === "warn" ? "rgba(245,158,11,.1)" : "rgba(34,197,94,.08)"};display:flex;justify-content:space-between;align-items:center;gap:8px">
+                  <span style="font-size:12.5px"><bdi dir="auto">${esc(TOAST_MSG)}</bdi></span>
+                  <button onclick="TOAST_MSG='';render()">&times;</button>
+                </div>
+              ` : ""}
+
+              ${(() => {
+                const pct = totalTasksCount > 0 ? Math.round((completedCount / totalTasksCount) * 100) : 0;
+                const readyWt = projWorktrees.find((wt) => (wt.commitsAhead || 0) > 0 || (wt.dirtyCount || 0) > 0) || projWorktrees[0];
+                const blockerCount = projDecisions.length + projWorkers.filter((w) => w.status === "failed" || w.status === "blocked").length;
+                return `
+                  <div class="card" style="margin-bottom:12px;border-color:rgba(56,189,248,.28);background:linear-gradient(135deg,rgba(15,23,42,.95),rgba(17,24,39,.92))">
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <strong style="font-size:13.5px">${LANG === "ar" ? "نبض المشروع (Project Pulse)" : "Executive Project Pulse"}</strong>
+                        <span class="badge ${blockerCount ? "b-yellow" : "b-green"}">${blockerCount ? (LANG === "ar" ? `يحتاج قرار (${blockerCount})` : `Needs Attention (${blockerCount})`) : (LANG === "ar" ? "كل شيء سليم · 0 عوائق" : "All clear · 0 blockers")}</span>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <span style="font-size:11.5px;color:var(--muted)">${completedCount}/${totalTasksCount} ${LANG === "ar" ? "مكتمل" : "done"} (${pct}%)</span>
+                        ${readyWt ? `<button class="primary" style="font-size:11.5px;padding:4px 10px" onclick="inspectWorktreeDiff(${JSON.stringify(proj.project).replace(/"/g, '&quot;')},'${esc(readyWt.id)}')">${LANG === "ar" ? "مراجعة Diff ودمج" : "Review Diff & Merge"}</button>` : ""}
+                      </div>
+                    </div>
+                    <div style="height:6px;border-radius:999px;background:rgba(148,163,184,.18);overflow:hidden;margin-bottom:${projWorkers.length ? "10px" : "0"}">
+                      <div style="height:100%;width:${pct}%;background:linear-gradient(90deg,#22c55e,#38bdf8);transition:width .25s ease"></div>
+                    </div>
+                    ${projWorkers.length ? `
+                      <div style="display:flex;flex-direction:column;gap:5px">
+                        ${projWorkers.slice(0, 4).map((w) => `
+                          <div class="task-row" style="padding:6px 8px">
+                            <div dir="auto" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px">
+                              <strong>${esc(w.personaName)}</strong>
+                              <span class="badge b-muted">${esc(w.cliRunner)}</span>
+                              ${badge(w.status)}
+                              <span style="color:var(--muted)">${esc(formatElapsed(w.startedAt))}</span>
+                              ${w.worktreePath ? `<span class="badge b-purple" title="Editing a safe copy — your main branch stays untouched until you click Merge.">${LANG === "ar" ? "فرع معزول آمن" : "Isolated Branch"}</span>` : ""}
+                              <span style="color:var(--text);opacity:.88"><bdi dir="auto">${esc((w.blockerReason || w.lastSnippet || w.goal || "").slice(0, 90))}</bdi></span>
+                            </div>
+                            <button style="font-size:11px;padding:3px 8px" onclick="selectAgent('${esc(w.id)}');setTimeout(()=>document.getElementById('liveAgentDrawer')?.scrollIntoView({behavior:'smooth',block:'nearest'}),50)">${LANG === "ar" ? "السجل" : "Logs"}</button>
+                          </div>
+                        `).join("")}
+                      </div>
+                    ` : ""}
+                  </div>
+                `;
+              })()}
+
               <div class="card">
                 <div class="cockpit-head">
                   <div>
@@ -1286,12 +1444,12 @@
               </div>
 
               <!-- Collapsible Live Agent Screen + Intervention Bar -->
-              <div class="drawer">
+              <div class="drawer" id="liveAgentDrawer">
                 <div class="drawer-bar">
                   <div class="agent-tabs">
                     <strong style="font-size:12px;margin-inline-end:4px">${esc(t("liveScreen"))}</strong>
                     ${combinedAgents.length ? combinedAgents.map((a) => `
-                      <button class="agent-tab ${a.id === SELECTED_AGENT_ID ? "active" : ""}" onclick="selectAgent('${esc(a.id)}')">
+                      <button class="agent-tab ${a.id === SELECTED_AGENT_ID ? "active" : ""}" title="${esc(a.tooltip || "")}" onclick="selectAgent('${esc(a.id)}')">
                         <bdi dir="auto">${esc(a.label)}</bdi> ${badge(a.status)}
                       </button>
                     `).join("") : `<span style="font-size:12px;color:var(--muted)">${esc(t("noAgentsRunning"))}</span>`}
@@ -1302,9 +1460,10 @@
                   <div id="liveLogScreen" class="log-screen">${renderBidiLogHtml(LAST_LOG_TEXT || t("selectAgentHint"))}</div>
                   ${(() => {
                     const selAlert = (state.needsAttention || []).find((a) => a.id === SELECTED_AGENT_ID);
-                    const qas = selAlert?.quickActions?.length
+                    const rawQas = selAlert?.quickActions?.length
                       ? selAlert.quickActions
-                      : (SELECTED_AGENT_ID ? ["Proceed", "Submit", "Pause"] : []);
+                      : (SELECTED_AGENT_ID ? ["Proceed", "Submit"] : []);
+                    const qas = rawQas.filter((q) => String(q).toLowerCase() !== "pause");
                     return qas.length ? `
                       <div style="display:flex;flex-wrap:wrap;gap:6px;padding:7px 12px;background:rgba(15,23,38,.9);border-top:1px solid var(--border);align-items:center">
                         <span style="font-size:11px;color:var(--muted)">${LANG === "ar" ? "رد سريع:" : "Quick Reply:"}</span>
@@ -1550,6 +1709,46 @@
                 `).join("")}
               </div>
             ` : `<div style="font-size:12px;color:var(--muted)">${LANG === "ar" ? "لا توجد دروس معلّقة حالياً في LESSONS-PENDING.jsonl." : "No pending Kaizen candidates yet."}</div>`}
+          </div>
+
+          <div class="card" style="grid-column:1 / -1">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+              <strong style="font-size:13.5px">${LANG === "ar" ? "موجّه القدرات الديناميكي (Dynamic Capability Router)" : "Dynamic Capability Router & Continuous Intel"}</strong>
+              <div style="display:flex;gap:6px;align-items:center">
+                <span class="badge b-blue">${esc(state.capabilityRouter?.updatedAt || "baseline")}</span>
+                <button class="primary" onclick="refreshRouterIntelUi()">${LANG === "ar" ? "تحديث البيانات الحية" : "Refresh Live Intel"}</button>
+              </div>
+            </div>
+            ${ROUTER_MSG ? `<div style="font-size:11.5px;color:#7dd3fc;margin-bottom:8px"><bdi dir="auto">${esc(ROUTER_MSG)}</bdi></div>` : ""}
+            <div style="display:flex;flex-direction:column;gap:6px">
+              ${Object.entries(state.capabilityRouter?.capabilities || {}).map(([cap, cfg]) => {
+                const stats = cfg.localStats || {};
+                const passText = stats.runs > 0 && stats.passRate !== null ? `${Math.round(stats.passRate * 100)}% (${stats.runs})` : (LANG === "ar" ? "جمع بيانات" : "collecting");
+                return `
+                  <div class="task-row">
+                    <div dir="auto" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+                      <span class="badge b-purple"><bdi dir="ltr">${esc(cap)}</bdi></span>
+                      <span class="badge b-green"><bdi dir="ltr">${esc(cfg.primaryAgent)}</bdi></span>
+                      <span class="badge b-muted"><bdi dir="ltr">${esc(cfg.costTier || "n/a")}</bdi></span>
+                      <span style="font-size:11.5px;color:var(--muted)">${LANG === "ar" ? "نجاح محلي:" : "Local:"} ${esc(passText)} &middot; <bdi dir="ltr">${esc(cfg.externalSignal?.topModel || "-")}</bdi></span>
+                    </div>
+                    <button onclick="testCapabilityRouteUi(${JSON.stringify(cap).replace(/"/g, "&quot;")})">${LANG === "ar" ? "اختبار التوجيه" : "Test Route"}</button>
+                  </div>
+                `;
+              }).join("") || `<div style="font-size:12px;color:var(--muted)">${LANG === "ar" ? "ملف CAPABILITY-ROUTER.json غير موجود." : "No CAPABILITY-ROUTER.json loaded."}</div>`}
+            </div>
+            ${ROUTE_TEST_RESULT ? `
+              <div class="phase-box" style="margin-top:10px;border-color:${ROUTE_TEST_RESULT.ok ? "rgba(34,197,94,.45)" : "rgba(239,68,68,.55)"}">
+                <div class="phase-head">
+                  <span>Route Decision: <bdi dir="ltr">${esc(ROUTE_TEST_RESULT.capability || "")}</bdi></span>
+                  <div style="display:flex;gap:6px;align-items:center">
+                    <span class="badge b-green"><bdi dir="ltr">${esc(ROUTE_TEST_RESULT.selectedAgent || "error")}</bdi></span>
+                    <button onclick="ROUTE_TEST_RESULT=null;render()">&times;</button>
+                  </div>
+                </div>
+                <pre class="log-box" style="max-height:160px;overflow:auto;margin:0">${esc(JSON.stringify(ROUTE_TEST_RESULT, null, 2))}</pre>
+              </div>
+            ` : ""}
           </div>
         </div>
       `;

@@ -17,6 +17,7 @@ How to get **maximum engineering quality at minimum token & quota cost** across 
 - **Fast / Free-tier models (Flash subagents, OpenCode `$0`, Ollama Local `$0`):** Mechanical multi-file searches, boilerplate generation, docs drafts, bulk browser batches — always verify-gated before merge.
 - **Small 1–2 file edits (<150 lines):** Execute directly instead of paying subagent cold-start overhead.
 - **Quota Guard:** Always respect `FLEET-STATUS.json` (`green` / `yellow-conserve` / `red-exhausted`); never burn Cursor Entry Plan on bulk work.
+- **Codex CLI on Windows (Latest Models Trick):** The npm-installed `codex` CLI can lag behind the bundled `codex.exe` shipped inside the ChatGPT / OpenAI Codex Desktop app (`Get-AppxPackage OpenAI.Codex`). If the npm CLI rejects a newer model (`model_not_in_accessible_catalog`), always fall back to the desktop app's bundled `codex.exe` (Mizan's Action Center auto-detects and prefers it on Windows).
 
 ## 4. Remote & Mobile Control Efficiency
 - Use `action-center/server.mjs` (`/mcp`, strictly 5 lean Control-Plane tools) via Cloudflare Tunnel or Tailscale Funnel for ChatGPT / Claude Mobile instead of pasting raw logs into mobile chat.

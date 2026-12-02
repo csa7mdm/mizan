@@ -1217,6 +1217,10 @@ function getMissionWorkersSnapshot() {
       personaName: w.personaName,
       cliRunner: w.cliRunner,
       project: w.project,
+      branch: w.branch || null,
+      worktreePath: w.worktreePath || null,
+      goal: w.goal || "",
+      lastSnippet: w.lastSnippet || "",
       portBase: w.portBase || null,
       portRange: w.portRange || null,
       fsWarning: w.fsWarning || null,
@@ -1229,19 +1233,68 @@ function getMissionWorkersSnapshot() {
     .reverse();
 }
 
+function getAllowedReadDirs() {
+  const policy = loadEnterprisePolicy();
+  const candidates = [
+    OPS_DIR,
+    process.env.BRAIN_SHARED_COMPONENTS_DIR || "",
+    ...(Array.isArray(policy?.allowedReadDirs) ? policy.allowedReadDirs.map((d) => expandHome(String(d))) : []),
+  ];
+  const seen = new Set();
+  const out = [];
+  for (const dir of candidates) {
+    if (!dir) continue;
+    const resolved = path.resolve(dir);
+    const key = resolved.toLowerCase();
+    if (seen.has(key)) continue;
+    if (fs.existsSync(resolved)) {
+      seen.add(key);
+      out.push(resolved);
+    }
+  }
+  return out;
+}
+
+let cachedCodexBin = undefined;
+function resolveCodexExecutable() {
+  if (cachedCodexBin !== undefined) return cachedCodexBin;
+  if (process.platform === "win32") {
+    try {
+      const out = execFileSync(
+        "powershell",
+        ["-NoProfile", "-Command", "$p=(Get-AppxPackage OpenAI.Codex -ErrorAction SilentlyContinue | Select-Object -First 1).InstallLocation; if($p){Get-ChildItem -Path $p -Filter codex.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName}"],
+        { encoding: "utf8", timeout: 3000, windowsHide: true }
+      ).trim();
+      if (out && fs.existsSync(out)) {
+        cachedCodexBin = { cmd: out, shell: false };
+        return cachedCodexBin;
+      }
+    } catch {}
+    cachedCodexBin = { cmd: "codex.cmd", shell: true };
+    return cachedCodexBin;
+  }
+  cachedCodexBin = { cmd: "codex", shell: false };
+  return cachedCodexBin;
+}
+
 function buildCliCommand(cliRunner, promptText, cwd) {
   const isWin = process.platform === "win32";
   if (cliRunner === "opencode") {
-    return { cmd: isWin ? "opencode.cmd" : "opencode", args: ["run", promptText], cwd };
+    return { cmd: isWin ? "opencode.cmd" : "opencode", args: ["run", promptText], cwd, shell: isWin };
   }
   if (cliRunner === "codex") {
-    return { cmd: isWin ? "codex.cmd" : "codex", args: ["exec", promptText], cwd };
+    const cx = resolveCodexExecutable();
+    return { cmd: cx.cmd, args: ["exec", promptText], cwd, shell: cx.shell };
   }
   if (cliRunner === "claude") {
-    return { cmd: "claude", args: ["-p", promptText], cwd };
+    const addDirArgs = [];
+    for (const d of getAllowedReadDirs()) {
+      addDirArgs.push("--add-dir", d);
+    }
+    return { cmd: "claude", args: [...addDirArgs, "-p", promptText], cwd, shell: false };
   }
   if (cliRunner === "ollama") {
-    return { cmd: "ollama", args: ["run", "qwen2.5-coder:7b", promptText], cwd };
+    return { cmd: "ollama", args: ["run", "qwen2.5-coder:7b", promptText], cwd, shell: false };
   }
   if (cliRunner === "mock-echo" && process.env.BRAIN_AC_TEST_MOCK_ARENA === "1") {
     return {
@@ -2444,156 +2497,251 @@ const server = http.createServer(async (req, res) => {
       fs.mkdirSync(MISSION_LOGS_DIR, { recursive: true });
 
       const launched = [];
+      const errors = [];
       const useWorktree = Boolean(body.useWorktree);
       const fsWarning = detectFsHazard(projectPath);
       for (const pid of personaIds) {
         const persona = pMap[pid];
-        if (!persona) continue;
-        const workerId = `W-${Date.now().toString(36).toUpperCase()}-${pid.slice(0, 4).toUpperCase()}`;
-        const portBlock = allocatePortBlock(workerId);
-        const wtInfo = useWorktree ? createIsolatedWorktree(projectPath, workerId) : null;
-        const runCwd = wtInfo ? wtInfo.worktreePath : projectPath;
-        const fullPrompt = `${persona.promptPrefix}\n\nProject: ${project}\nMission Goal: ${goal}\nAllocated Port Block: ${portBlock.range} (use MIZAN_PORT=${portBlock.base})\nRules: Stay strictly within scope. Report concrete output concisely.`;
-        const spec = buildCliCommand(persona.cliRunner, fullPrompt, runCwd);
-        if (!spec) {
-          releasePortBlock(workerId);
+        if (!persona) {
+          errors.push({ personaId: pid, error: `Unknown persona: ${pid}` });
           continue;
         }
-
+        const workerId = `W-${Date.now().toString(36).toUpperCase()}-${pid.slice(0, 4).toUpperCase()}`;
+        const portBlock = allocatePortBlock(workerId);
+        let wtInfo = null;
         const logFile = path.join(MISSION_LOGS_DIR, `${workerId}.log`);
-        fs.writeFileSync(
-          logFile,
-          `=== ${workerId} | ${persona.name} (${persona.cliRunner}) ===\nProject: ${project} (${runCwd})\nPort Block: ${portBlock.range} (MIZAN_PORT=${portBlock.base})\n${wtInfo ? `Worktree Branch: ${wtInfo.branch}\n` : ""}${fsWarning ? `FS Warning: ${fsWarning}\n` : ""}Goal: ${goal}\n\n`,
-          "utf8"
-        );
-        const outStream = fs.createWriteStream(logFile, { flags: "a" });
-
-        const proc = spawn(spec.cmd, spec.args, {
-          cwd: spec.cwd,
-          env: {
-            ...process.env,
-            MIZAN_PORT: String(portBlock.base),
-            PORT: String(portBlock.base),
-            MIZAN_PORT_RANGE: portBlock.range,
-          },
-          windowsHide: true,
-          stdio: ["pipe", "pipe", "pipe"],
-        });
-        proc.stdout.pipe(outStream);
-        proc.stderr.pipe(outStream);
-
-        const nowMs = Date.now();
-        const nowIso = new Date(nowMs).toISOString();
-        const worker = {
-          id: workerId,
-          pid: proc.pid || 0,
-          personaId: persona.id,
-          personaName: persona.name,
-          cliRunner: persona.cliRunner,
-          project,
-          worktreePath: wtInfo ? wtInfo.worktreePath : null,
-          branch: wtInfo ? wtInfo.branch : "mission",
-          portBase: portBlock.base,
-          portRange: portBlock.range,
-          fsWarning,
-          status: "running",
-          startedAt: nowIso,
-          startedMs: nowMs,
-          lastOutputAt: nowMs,
-          lastSnippet: "",
-          recentLines: [],
-          errorCounts: new Map(),
-          blockerReason: null,
-          stallNotified: false,
-          exitCode: null,
-          logFile,
-          proc,
-        };
-        const recordActivity = (chunk) => {
-          worker.lastOutputAt = Date.now();
-          if (worker.status === "stalled") {
-            worker.status = "running";
-            worker.blockerReason = null;
+        try {
+          wtInfo = useWorktree ? createIsolatedWorktree(projectPath, workerId) : null;
+          const runCwd = wtInfo ? wtInfo.worktreePath : projectPath;
+          const fullPrompt = `${persona.promptPrefix}\n\nProject: ${project}\nMission Goal: ${goal}\nAllocated Port Block: ${portBlock.range} (use MIZAN_PORT=${portBlock.base})\nRules: Stay strictly within scope. Report concrete output concisely.`;
+          const spec = buildCliCommand(persona.cliRunner, fullPrompt, runCwd);
+          if (!spec) {
+            throw new Error(`Unsupported CLI runner: ${persona.cliRunner}`);
           }
-          const lines = chunk.toString("utf8").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-          if (lines.length) worker.lastSnippet = lines[lines.length - 1].slice(0, 120);
-          for (const line of lines) {
-            const norm = line.toLowerCase().replace(/\d+/g, "#").slice(0, 100);
-            if (norm.length >= 3) {
-              worker.recentLines.push(norm);
-              if (worker.recentLines.length > 24) worker.recentLines.shift();
-              const trigram = detect3GramLoop(worker.recentLines);
-              if (trigram) {
-                tripCircuitBreaker(worker, `3-gram action loop (${trigram.count}x): ${trigram.signature}`);
-                break;
+
+          fs.writeFileSync(
+            logFile,
+            `=== ${workerId} | ${persona.name} (${persona.cliRunner}) ===\nProject: ${project} (${runCwd})\nPort Block: ${portBlock.range} (MIZAN_PORT=${portBlock.base})\n${wtInfo ? `Worktree Branch: ${wtInfo.branch}\n` : ""}${fsWarning ? `FS Warning: ${fsWarning}\n` : ""}Goal: ${goal}\n\n`,
+            "utf8"
+          );
+          const outStream = fs.createWriteStream(logFile, { flags: "a" });
+
+          const proc = spawn(spec.cmd, spec.args, {
+            cwd: spec.cwd,
+            shell: Boolean(spec.shell),
+            env: {
+              ...process.env,
+              MIZAN_PORT: String(portBlock.base),
+              PORT: String(portBlock.base),
+              MIZAN_PORT_RANGE: portBlock.range,
+            },
+            windowsHide: true,
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+          proc.stdout.pipe(outStream);
+          proc.stderr.pipe(outStream);
+
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const worker = {
+            id: workerId,
+            pid: proc.pid || 0,
+            personaId: persona.id,
+            personaName: persona.name,
+            cliRunner: persona.cliRunner,
+            project,
+            goal: goal.slice(0, 140),
+            worktreePath: wtInfo ? wtInfo.worktreePath : null,
+            branch: wtInfo ? wtInfo.branch : "mission",
+            portBase: portBlock.base,
+            portRange: portBlock.range,
+            fsWarning,
+            status: "running",
+            startedAt: nowIso,
+            startedMs: nowMs,
+            lastOutputAt: nowMs,
+            lastSnippet: "",
+            recentLines: [],
+            errorCounts: new Map(),
+            blockerReason: null,
+            stallNotified: false,
+            exitCode: null,
+            logFile,
+            proc,
+          };
+          const recordActivity = (chunk) => {
+            worker.lastOutputAt = Date.now();
+            if (worker.status === "stalled") {
+              worker.status = "running";
+              worker.blockerReason = null;
+            }
+            const lines = chunk.toString("utf8").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+            if (lines.length) worker.lastSnippet = lines[lines.length - 1].slice(0, 120);
+            for (const line of lines) {
+              const norm = line.toLowerCase().replace(/\d+/g, "#").slice(0, 100);
+              if (norm.length >= 3) {
+                worker.recentLines.push(norm);
+                if (worker.recentLines.length > 24) worker.recentLines.shift();
+                const trigram = detect3GramLoop(worker.recentLines);
+                if (trigram) {
+                  tripCircuitBreaker(worker, `3-gram action loop (${trigram.count}x): ${trigram.signature}`);
+                  break;
+                }
+              }
+              if (/(?:error|exception|failed|typeerror|syntaxerror|eaddrinuse|err_)/i.test(line)) {
+                const count = (worker.errorCounts.get(norm) || 0) + 1;
+                worker.errorCounts.set(norm, count);
+                if (count >= LOOP_ERROR_THRESHOLD) {
+                  tripCircuitBreaker(worker, `Repeated error loop (${count}x): ${line.slice(0, 100)}`);
+                  break;
+                }
               }
             }
-            if (/(?:error|exception|failed|typeerror|syntaxerror|eaddrinuse|err_)/i.test(line)) {
-              const count = (worker.errorCounts.get(norm) || 0) + 1;
-              worker.errorCounts.set(norm, count);
-              if (count >= LOOP_ERROR_THRESHOLD) {
-                tripCircuitBreaker(worker, `Repeated error loop (${count}x): ${line.slice(0, 100)}`);
-                break;
-              }
-            }
-          }
-        };
-        proc.stdout.on("data", recordActivity);
-        proc.stderr.on("data", recordActivity);
-        ACTIVE_WORKERS.set(workerId, worker);
-        updateLiveSession({
-          id: workerId,
-          project,
-          agentId: persona.preferredAgent,
-          role: `${persona.name} (PID ${worker.pid})`,
-          status: "running",
-          currentTask: goal.slice(0, 120),
-          branch: worker.branch,
-          updatedAt: nowIso,
-        });
+          };
+          proc.stdout.on("data", recordActivity);
+          proc.stderr.on("data", recordActivity);
+          ACTIVE_WORKERS.set(workerId, worker);
+          updateLiveSession({
+            id: workerId,
+            project,
+            agentId: persona.preferredAgent,
+            role: `${persona.name} (PID ${worker.pid})`,
+            status: "running",
+            currentTask: goal.slice(0, 120),
+            branch: worker.branch,
+            updatedAt: nowIso,
+          });
+          logActivity({
+            category: "control-plane",
+            action: "worker_spawned",
+            project,
+            agent: persona.preferredAgent || persona.cliRunner,
+            status: "ok",
+            summary: `Spawned ${persona.name} (${persona.cliRunner}) on ${worker.branch} (PID ${worker.pid})`,
+          });
 
-        proc.on("close", (code) => {
-          releasePortBlock(workerId);
-          if (worker.status !== "blocked" && worker.status !== "stopped") {
-            worker.status = code === 0 ? "done" : "failed";
-          }
-          worker.exitCode = code;
-          outStream.end(`\n=== EXITED code=${code} at ${new Date().toISOString()} ===\n`);
-          if (worker.status !== "blocked" && worker.status !== "stopped") {
+          proc.on("close", (code) => {
+            releasePortBlock(workerId);
+            if (worker.status !== "blocked" && worker.status !== "stopped") {
+              worker.status = code === 0 ? "done" : "failed";
+            }
+            worker.exitCode = code;
+            if (code !== 0 && worker.status !== "stopped") {
+              logActivity({
+                category: "control-plane",
+                action: "worker_failed",
+                project,
+                agent: persona.preferredAgent || persona.cliRunner,
+                status: "failed",
+                summary: `${persona.name} exited with code ${code}${worker.lastSnippet ? `: ${worker.lastSnippet}` : ""}`,
+              });
+            }
+            outStream.end(`\n=== EXITED code=${code} at ${new Date().toISOString()} ===\n`);
+            if (worker.status !== "blocked" && worker.status !== "stopped") {
+              updateLiveSession({
+                id: workerId,
+                project,
+                agentId: persona.preferredAgent,
+                role: `${persona.name} (PID ${worker.pid})`,
+                status: code === 0 ? "idle" : "paused",
+                currentTask: `[exit=${code}] ${goal.slice(0, 100)}`,
+                branch: worker.branch,
+                updatedAt: new Date().toISOString(),
+              });
+            }
+          });
+
+          proc.on("error", (err) => {
+            releasePortBlock(workerId);
+            worker.status = "failed";
+            worker.exitCode = -1;
+            worker.blockerReason = `Spawn error: ${err.message}`;
+            worker.lastSnippet = err.message;
+            outStream.end(`\n=== SPAWN ERROR: ${err.message} ===\n`);
             updateLiveSession({
               id: workerId,
               project,
               agentId: persona.preferredAgent,
-              role: `${persona.name} (PID ${worker.pid})`,
-              status: code === 0 ? "idle" : "paused",
-              currentTask: `[exit=${code}] ${goal.slice(0, 100)}`,
+              role: `${persona.name} (ERROR)`,
+              status: "paused",
+              currentTask: `[SPAWN ERROR] ${err.message}`,
               branch: worker.branch,
               updatedAt: new Date().toISOString(),
             });
-          }
-        });
+            logActivity({
+              category: "control-plane",
+              action: "worker_failed",
+              project,
+              agent: persona.preferredAgent || persona.cliRunner,
+              status: "failed",
+              summary: `${persona.name} (${persona.cliRunner}) spawn error: ${err.message}`,
+            });
+          });
 
-        proc.on("error", (err) => {
+          launched.push({
+            id: workerId,
+            pid: worker.pid,
+            personaName: persona.name,
+            cliRunner: persona.cliRunner,
+            portBase: portBlock.base,
+            portRange: portBlock.range,
+            worktreePath: worker.worktreePath,
+            branch: worker.branch,
+            fsWarning,
+          });
+        } catch (err) {
           releasePortBlock(workerId);
-          worker.status = "failed";
-          worker.exitCode = -1;
-          outStream.end(`\n=== SPAWN ERROR: ${err.message} ===\n`);
-        });
-
-        launched.push({
-          id: workerId,
-          pid: worker.pid,
-          personaName: persona.name,
-          cliRunner: persona.cliRunner,
-          portBase: portBlock.base,
-          portRange: portBlock.range,
-          worktreePath: worker.worktreePath,
-          fsWarning,
-        });
+          const errMsg = err?.message || String(err);
+          fs.writeFileSync(
+            logFile,
+            `=== ${workerId} | ${persona.name} (${persona.cliRunner}) — SPAWN FAILED ===\nProject: ${project}\nError: ${errMsg}\n`,
+            "utf8"
+          );
+          ACTIVE_WORKERS.set(workerId, {
+            id: workerId,
+            pid: 0,
+            personaId: persona.id,
+            personaName: persona.name,
+            cliRunner: persona.cliRunner,
+            project,
+            goal: goal.slice(0, 140),
+            worktreePath: wtInfo ? wtInfo.worktreePath : null,
+            branch: wtInfo ? wtInfo.branch : "failed",
+            portBase: portBlock.base,
+            portRange: portBlock.range,
+            fsWarning,
+            status: "failed",
+            startedAt: new Date().toISOString(),
+            startedMs: Date.now(),
+            lastOutputAt: Date.now(),
+            lastSnippet: errMsg.slice(0, 120),
+            recentLines: [],
+            errorCounts: new Map(),
+            blockerReason: errMsg,
+            stallNotified: false,
+            exitCode: -1,
+            logFile,
+            proc: null,
+          });
+          logActivity({
+            category: "control-plane",
+            action: "worker_failed",
+            project,
+            agent: persona.preferredAgent || persona.cliRunner,
+            status: "failed",
+            summary: `Failed to spawn ${persona.name} (${persona.cliRunner}): ${errMsg}`,
+          });
+          errors.push({ personaId: persona.id, personaName: persona.name, cliRunner: persona.cliRunner, error: errMsg });
+        }
       }
 
-      logTelemetry("mission_launched", { project, personas: personaIds, count: launched.length });
-      sendJson(res, 200, { ok: true, launched });
+      logTelemetry("mission_launched", { project, personas: personaIds, count: launched.length, errorsCount: errors.length });
+      sendJson(res, launched.length > 0 ? 200 : 500, {
+        ok: launched.length > 0,
+        launched,
+        errors,
+        error: launched.length === 0 ? (errors.map((e) => `${e.personaName || e.personaId}: ${e.error}`).join("; ") || "Failed to launch any worker") : undefined,
+      });
       return;
     }
 

@@ -17,15 +17,44 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
-const [cmd = "help", ...rest] = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+let cliRootOverride = null;
+const cleanArgs = [];
+for (let i = 0; i < rawArgs.length; i++) {
+  if (rawArgs[i] === "--root" && rawArgs[i + 1]) {
+    cliRootOverride = path.resolve(rawArgs[++i]);
+  } else {
+    cleanArgs.push(rawArgs[i]);
+  }
+}
+const [cmd = "help", ...rest] = cleanArgs;
 
-// When installed globally or via npx inside node_modules, store mutable ops state in ~/.mizan
+// Resolve BRAIN_ROOT deterministically: --root > MIZAN_BRAIN_ROOT > BRAIN_ROOT > ~/.claude/brain > CWD(if ops/) > ~/.mizan
 function resolveBrainEnv(extra = {}) {
   const env = { ...process.env, ...extra };
+  if (cliRootOverride) {
+    env.BRAIN_ROOT = cliRootOverride;
+    return env;
+  }
+  if (env.MIZAN_BRAIN_ROOT && !env.BRAIN_ROOT) {
+    env.BRAIN_ROOT = path.resolve(env.MIZAN_BRAIN_ROOT);
+    return env;
+  }
   if (!env.BRAIN_ROOT && ROOT.replace(/\\/g, "/").includes("/node_modules/")) {
-    const homeState = path.join(os.homedir(), ".mizan");
-    fs.mkdirSync(path.join(homeState, "ops"), { recursive: true });
-    env.BRAIN_ROOT = homeState;
+    const claudeBrain = path.join(os.homedir(), ".claude", "brain");
+    const cwdOps = path.join(process.cwd(), "ops");
+    if (fs.existsSync(path.join(claudeBrain, "ops"))) {
+      env.BRAIN_ROOT = claudeBrain;
+    } else if (fs.existsSync(cwdOps)) {
+      env.BRAIN_ROOT = process.cwd();
+    } else {
+      const homeState = path.join(os.homedir(), ".mizan");
+      fs.mkdirSync(path.join(homeState, "ops"), { recursive: true });
+      env.BRAIN_ROOT = homeState;
+      if (cmd === "start") {
+        console.log(`[mizan] No ops/ found in CWD or ~/.claude/brain; using ${homeState} (override with --root <path> or MIZAN_BRAIN_ROOT)`);
+      }
+    }
   }
   return env;
 }
