@@ -1082,6 +1082,7 @@ async function testBundleAAndDistillPreview() {
     assert.equal(pluginsRes.status, 200);
     assert.ok(pluginsRes.json.plugins.some((p) => p.id === "atc"), "Expected atc plugin discovered");
     assert.ok(pluginsRes.json.plugins.some((p) => p.id === "tiling"), "Expected tiling plugin discovered");
+    assert.ok(pluginsRes.json.plugins.some((p) => p.id === "workbench"), "Expected workbench plugin discovered");
 
     const pluginOk = await rawHttpRequest({ port, method: "GET", reqPath: "/plugins/atc-grid.js" });
     assert.equal(pluginOk.status, 200);
@@ -1127,6 +1128,21 @@ async function testBundleAAndDistillPreview() {
     assert.equal(mcpBlocked.status, 403, "Remote /mcp must return 403 when disabled by ops/POLICY.json");
     const stPolicy = await rawHttpRequest({ port, method: "GET", reqPath: "/api/state", headers: authHeaders });
     assert.equal(stPolicy.json.security.policyLoaded, true);
+
+    // Phase 5: Immutable SHA-256 Hash-Chained Audit Trail + Tamper Detection
+    const auditOk = await rawHttpRequest({ port, method: "GET", reqPath: "/api/audit/verify", headers: authHeaders });
+    assert.equal(auditOk.status, 200);
+    assert.equal(auditOk.json.ok, true, "Untampered SHA-256 audit chain must verify ok=true");
+    assert.ok(auditOk.json.count >= 2, "Expected at least 2 chained audit entries");
+
+    // Tamper line 0 of AUDIT-TRAIL.jsonl and verify detection
+    const auditFile = path.join(opsDir, "AUDIT-TRAIL.jsonl");
+    const tamperedAudit = fs.readFileSync(auditFile, "utf8").replace("ok", "TAMPERED");
+    fs.writeFileSync(auditFile, tamperedAudit, "utf8");
+    const auditBad = await rawHttpRequest({ port, method: "GET", reqPath: "/api/audit/verify", headers: authHeaders });
+    assert.equal(auditBad.status, 200);
+    assert.equal(auditBad.json.ok, false, "Tampered audit trail MUST fail verification");
+    assert.equal(typeof auditBad.json.tamperedAt, "number");
   } finally {
     proc.kill();
     await new Promise((r) => setTimeout(r, 250));

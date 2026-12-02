@@ -131,6 +131,7 @@ const VALID_TASK_STATUS = new Set(["pending", "in_progress", "done", "blocked", 
 const VALID_ACTION_TYPE = new Set(["NOTE", "PAUSE", "REDIRECT", "SHIFT_MODEL", "BROADCAST"]);
 const TELEMETRY_PATH = path.join(OPS_DIR, ".founder-telemetry.jsonl");
 const ACTIVITY_LOG_PATH = path.join(OPS_DIR, "ACTIVITY-LOG.jsonl");
+const AUDIT_TRAIL_PATH = path.join(OPS_DIR, "AUDIT-TRAIL.jsonl");
 const VALID_ACTIVITY_CATEGORY = new Set(["control-plane", "browser", "mobile-android", "mobile-ios", "arena", "mcp", "decision", "worker", "system"]);
 const MISSION_LOGS_DIR = path.join(OPS_DIR, ".mission-logs");
 const BOARDS_DIR = path.join(OPS_DIR, "boards");
@@ -1017,8 +1018,65 @@ function logActivity(entry = {}) {
   try {
     fs.mkdirSync(OPS_DIR, { recursive: true });
     fs.appendFileSync(ACTIVITY_LOG_PATH, JSON.stringify(row) + "\n", "utf8");
+    appendAuditTrail(row);
   } catch {}
   return row;
+}
+
+function getLastAuditHash() {
+  const raw = readText(AUDIT_TRAIL_PATH).trim();
+  if (!raw) return "GENESIS";
+  const lines = raw.split(/\r?\n/).filter(Boolean);
+  if (!lines.length) return "GENESIS";
+  try {
+    return JSON.parse(lines[lines.length - 1]).entryHash || "GENESIS";
+  } catch {
+    return "GENESIS";
+  }
+}
+
+function appendAuditTrail(eventRow) {
+  try {
+    fs.mkdirSync(OPS_DIR, { recursive: true });
+    const prevHash = getLastAuditHash();
+    const record = {
+      ts: eventRow.ts || new Date().toISOString(),
+      category: eventRow.category || "control-plane",
+      action: eventRow.action || "event",
+      project: eventRow.project || "Brain v2",
+      agent: eventRow.agent || "system",
+      status: eventRow.status || "ok",
+      summary: eventRow.summary || "",
+      prevHash,
+    };
+    const entryHash = crypto.createHash("sha256").update(JSON.stringify(record), "utf8").digest("hex");
+    fs.appendFileSync(AUDIT_TRAIL_PATH, JSON.stringify({ ...record, entryHash }) + "\n", "utf8");
+  } catch {}
+}
+
+function verifyAuditTrail() {
+  const raw = readText(AUDIT_TRAIL_PATH).trim();
+  if (!raw) return { ok: true, count: 0, headHash: "GENESIS", tamperedAt: null };
+  const lines = raw.split(/\r?\n/).filter(Boolean);
+  let expectedPrev = "GENESIS";
+  for (let i = 0; i < lines.length; i++) {
+    let parsed;
+    try {
+      parsed = JSON.parse(lines[i]);
+    } catch {
+      return { ok: false, count: lines.length, headHash: expectedPrev, tamperedAt: i, reason: "Invalid JSON line" };
+    }
+    const { entryHash, ...record } = parsed;
+    if (record.prevHash !== expectedPrev) {
+      return { ok: false, count: lines.length, headHash: expectedPrev, tamperedAt: i, reason: "Broken prevHash chain" };
+    }
+    const recomputed = crypto.createHash("sha256").update(JSON.stringify(record), "utf8").digest("hex");
+    if (recomputed !== entryHash) {
+      return { ok: false, count: lines.length, headHash: expectedPrev, tamperedAt: i, reason: "entryHash mismatch (tampered record)" };
+    }
+    expectedPrev = entryHash;
+  }
+  return { ok: true, count: lines.length, headHash: expectedPrev, tamperedAt: null };
 }
 
 function readRecentActivity({ category = "", limit = 30 } = {}) {
@@ -2897,6 +2955,11 @@ const server = http.createServer(async (req, res) => {
       }
       const result = distillLesson(body);
       sendJson(res, result.ok ? 200 : 422, result);
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/audit/verify") {
+      sendJson(res, 200, verifyAuditTrail());
       return;
     }
 
