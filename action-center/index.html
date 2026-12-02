@@ -854,6 +854,28 @@
     }
 
     let DISTILL_RESULT = null;
+    let WT_DIFF_PREVIEW = null;
+    async function inspectWorktreeDiff(project, id) {
+      WT_DIFF_PREVIEW = { project, id, loading: true, diff: "" };
+      render();
+      try {
+        const res = await api(`/api/worktrees?project=${encodeURIComponent(project)}&id=${encodeURIComponent(id)}`);
+        WT_DIFF_PREVIEW = { project, id, branch: res.branch, diff: res.diff };
+      } catch (err) {
+        WT_DIFF_PREVIEW = { project, id, diff: `Error: ${err.message}` };
+      }
+      render();
+    }
+    async function mergeWorktreeUi(project, id) {
+      await api("/api/worktrees/merge", { method: "POST", body: JSON.stringify({ project, id, autoCommit: true }) });
+      if (WT_DIFF_PREVIEW?.id === id) WT_DIFF_PREVIEW = null;
+      await refreshState(false);
+    }
+    async function discardWorktreeUi(project, id) {
+      await api("/api/worktrees/remove", { method: "POST", body: JSON.stringify({ project, id }) });
+      if (WT_DIFF_PREVIEW?.id === id) WT_DIFF_PREVIEW = null;
+      await refreshState(false);
+    }
     async function runDistillPreviewUi() {
       const domain = (document.getElementById("distillDomain")?.value || "general").trim();
       const rootCause = (document.getElementById("distillRootCause")?.value || "").trim();
@@ -997,6 +1019,7 @@
           `;
         }).join("");
 
+        const projWorktrees = state.projectWorktrees?.[proj.project] || [];
         const blockersByProj = new Set((state.needsAttention || []).map((a) => a.project));
 
         return `
@@ -1041,6 +1064,38 @@
                     <button class="gold" onclick="openMissionModal()">${esc(t("launchOnProject"))}</button>
                   </div>
                 </div>
+
+                ${projWorktrees.length ? `
+                  <div class="phase-box" style="border-color:rgba(168,85,247,.45)">
+                    <div class="phase-head">
+                      <span>${LANG === "ar" ? "فروع العمل المعزولة (Worktrees)" : "Isolated Worktrees"} (${projWorktrees.length})</span>
+                      <span class="badge b-purple">.mizan-worktrees</span>
+                    </div>
+                    ${projWorktrees.map((wt) => `
+                      <div class="task-row">
+                        <div dir="auto">
+                          <strong>${esc(wt.branch)}</strong>
+                          <span class="badge b-muted">${wt.commitsAhead} commit(s)</span>
+                          ${wt.dirtyCount ? `<span class="badge b-yellow">${wt.dirtyCount} uncommitted</span>` : ""}
+                        </div>
+                        <div style="display:flex;gap:6px">
+                          <button onclick="inspectWorktreeDiff(${JSON.stringify(proj.project).replace(/"/g, '&quot;')},'${esc(wt.id)}')">${LANG === "ar" ? "عرض Diff" : "Diff"}</button>
+                          <button class="primary" onclick="mergeWorktreeUi(${JSON.stringify(proj.project).replace(/"/g, '&quot;')},'${esc(wt.id)}')">${LANG === "ar" ? "دمج وتنظيف" : "Merge & Clean"}</button>
+                          <button class="danger" onclick="discardWorktreeUi(${JSON.stringify(proj.project).replace(/"/g, '&quot;')},'${esc(wt.id)}')">${LANG === "ar" ? "حذف" : "Discard"}</button>
+                        </div>
+                      </div>
+                    `).join("")}
+                    ${WT_DIFF_PREVIEW && WT_DIFF_PREVIEW.project === proj.project ? `
+                      <div style="margin-top:8px">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+                          <span style="font-size:11.5px;color:var(--muted)">Worktree Diff: <strong>${esc(WT_DIFF_PREVIEW.branch || WT_DIFF_PREVIEW.id)}</strong></span>
+                          <button onclick="WT_DIFF_PREVIEW=null;render()">&times;</button>
+                        </div>
+                        <pre class="log-box" style="max-height:180px;overflow:auto;margin:0">${WT_DIFF_PREVIEW.loading ? "Loading diff..." : esc(WT_DIFF_PREVIEW.diff || "")}</pre>
+                      </div>
+                    ` : ""}
+                  </div>
+                ` : ""}
 
                 ${VERIFY_DIFF_RESULT && VERIFY_DIFF_RESULT.project === proj.project ? `
                   <div class="phase-box" style="border-color:rgba(56,189,248,.45)">

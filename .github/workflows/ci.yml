@@ -37,3 +37,7 @@ jobs:
       - name: Verify signed community feed (zero-trust)
         if: hashFiles('feed/lessons/*.json') != ''
         run: node ops/feed-sync.mjs --source feed/lessons
+
+      - name: Verify bootstrap.sh syntax (macOS/Linux)
+        if: runner.os != 'Windows'
+        run: bash -n bootstrap.sh

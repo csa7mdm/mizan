@@ -124,6 +124,14 @@ claude mcp add brain-hub -- node "$env:USERPROFILE\.claude\brain\hub-mcp\index.m
 python .\06-VENTURE-OS\new-venture.py my-venture --domain="Developer Tools" --region="Global"
 ```
 
+### macOS & Linux Quickstart (Node 24+)
+
+```bash
+git clone https://github.com/csa7mdm/mizan.git ~/.claude/brain && cd ~/.claude/brain
+bash ./bootstrap.sh --connect --sync-feed
+node ./action-center/server.mjs
+```
+
 ---
 
 ## Core Modules

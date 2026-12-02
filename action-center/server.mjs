@@ -528,6 +528,105 @@ function createIsolatedWorktree(projectPath, workerId) {
   }
 }
 
+function listProjectWorktrees(projectPath) {
+  const dir = expandHome(String(projectPath || "").trim());
+  if (!dir) return [];
+  const wtRoot = path.join(dir, ".mizan-worktrees");
+  if (!fs.existsSync(wtRoot)) return [];
+  const out = [];
+  try {
+    for (const entry of fs.readdirSync(wtRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const wtPath = path.join(wtRoot, entry.name);
+      let branch = `mizan/${entry.name.toLowerCase()}`;
+      let statusLines = [];
+      let commitsAhead = 0;
+      try {
+        branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: wtPath, encoding: "utf8", windowsHide: true, timeout: 4000 }).trim() || branch;
+        const st = execFileSync("git", ["status", "--short"], { cwd: wtPath, encoding: "utf8", windowsHide: true, timeout: 4000 }).trim();
+        statusLines = st ? st.split(/\r?\n/) : [];
+        const ahead = execFileSync("git", ["rev-list", "--count", `HEAD..${branch}`], { cwd: dir, encoding: "utf8", windowsHide: true, timeout: 4000 }).trim();
+        commitsAhead = Number(ahead) || 0;
+      } catch {}
+      out.push({
+        id: entry.name,
+        path: wtPath,
+        branch,
+        dirtyCount: statusLines.length,
+        commitsAhead,
+      });
+    }
+  } catch {}
+  return out;
+}
+
+function getWorktreeDiff(projectPath, id) {
+  const safeId = String(id || "").trim();
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(safeId)) throw new Error("Invalid worktree id");
+  const wtPath = path.join(projectPath, ".mizan-worktrees", safeId);
+  if (!fs.existsSync(wtPath)) throw new Error(`Worktree not found: ${safeId}`);
+  const branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: wtPath, encoding: "utf8", windowsHide: true, timeout: 5000 }).trim();
+  const statusOut = execFileSync("git", ["status", "--short"], { cwd: wtPath, encoding: "utf8", windowsHide: true, timeout: 5000 }).trim();
+  const uncommitted = execFileSync("git", ["diff"], { cwd: wtPath, encoding: "utf8", windowsHide: true, timeout: 8000 }).trim();
+  let committed = "";
+  try {
+    committed = execFileSync("git", ["diff", `HEAD...${branch}`], { cwd: projectPath, encoding: "utf8", windowsHide: true, timeout: 8000 }).trim();
+  } catch {}
+  const combined = [
+    statusOut ? `=== Uncommitted Status ===\n${statusOut}` : "",
+    uncommitted ? `=== Uncommitted Diff ===\n${uncommitted}` : "",
+    committed ? `=== Committed Branch Diff (HEAD...${branch}) ===\n${committed}` : "",
+  ].filter(Boolean).join("\n\n");
+  return {
+    id: safeId,
+    branch,
+    statusOut,
+    diff: (combined || "(No changes in this worktree yet)").slice(0, 12000),
+  };
+}
+
+function removeWorktree(projectPath, id) {
+  const safeId = String(id || "").trim();
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(safeId)) throw new Error("Invalid worktree id");
+  const wtPath = path.join(projectPath, ".mizan-worktrees", safeId);
+  if (!fs.existsSync(wtPath)) throw new Error(`Worktree not found: ${safeId}`);
+  let branch = `mizan/${safeId.toLowerCase()}`;
+  try {
+    branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: wtPath, encoding: "utf8", windowsHide: true, timeout: 5000 }).trim() || branch;
+  } catch {}
+  execFileSync("git", ["worktree", "remove", "--force", wtPath], { cwd: projectPath, encoding: "utf8", windowsHide: true, timeout: 15000 });
+  try {
+    execFileSync("git", ["branch", "-D", branch], { cwd: projectPath, encoding: "utf8", windowsHide: true, timeout: 5000 });
+  } catch {}
+  return { ok: true, id: safeId, branch, removed: true };
+}
+
+function mergeWorktree(projectPath, id, { autoCommit = false } = {}) {
+  const safeId = String(id || "").trim();
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(safeId)) throw new Error("Invalid worktree id");
+  const wtPath = path.join(projectPath, ".mizan-worktrees", safeId);
+  if (!fs.existsSync(wtPath)) throw new Error(`Worktree not found: ${safeId}`);
+  const branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: wtPath, encoding: "utf8", windowsHide: true, timeout: 5000 }).trim();
+  const wtStatus = execFileSync("git", ["status", "--short"], { cwd: wtPath, encoding: "utf8", windowsHide: true, timeout: 5000 }).trim();
+  if (wtStatus) {
+    if (!autoCommit) {
+      throw new Error("Worktree has uncommitted changes. Pass autoCommit: true or commit inside the worktree first.");
+    }
+    execFileSync("git", ["add", "-A"], { cwd: wtPath, encoding: "utf8", windowsHide: true, timeout: 8000 });
+    execFileSync("git", ["commit", "-m", `mizan: snapshot worktree ${safeId} before merge`], { cwd: wtPath, encoding: "utf8", windowsHide: true, timeout: 8000 });
+  }
+  try {
+    execFileSync("git", ["merge", "--no-ff", branch, "-m", `Merge mizan worktree ${safeId}`], { cwd: projectPath, encoding: "utf8", windowsHide: true, timeout: 15000 });
+  } catch (err) {
+    try {
+      execFileSync("git", ["merge", "--abort"], { cwd: projectPath, encoding: "utf8", windowsHide: true, timeout: 5000 });
+    } catch {}
+    throw new Error(`Merge conflict or error (aborted cleanly): ${err.stderr || err.message}`);
+  }
+  removeWorktree(projectPath, safeId);
+  return { ok: true, id: safeId, branch, merged: true, cleaned: true };
+}
+
 function allocatePortBlock(workerId) {
   const used = new Set(ALLOCATED_PORT_BLOCKS.values());
   let base = PORT_BLOCK_BASE;
@@ -1336,9 +1435,12 @@ function getFullState() {
   const hierarchy = buildHierarchy(live.projects, mergedLiveSessions, directives, enrichedAgents);
   const projectBoards = loadAllProjectBoards(live.projects);
   const projectReceipts = {};
+  const projectWorktrees = {};
   for (const pr of live.projects || []) {
     const r = evaluateVerificationReceipt(pr.project, pr.path);
     if (r) projectReceipts[pr.project] = r;
+    const wts = listProjectWorktrees(pr.path);
+    if (wts.length) projectWorktrees[pr.project] = wts;
   }
   const missionWorkers = getMissionWorkersSnapshot();
   const needsAttention = computeNeedsAttention(mergedLiveSessions, decisions, missionWorkers);
@@ -1349,6 +1451,7 @@ function getFullState() {
     board,
     projectBoards,
     projectReceipts,
+    projectWorktrees,
     fleet: { ...fleet, agents: enrichedAgents },
     decisions,
     decisionsLog,
@@ -2653,6 +2756,59 @@ const server = http.createServer(async (req, res) => {
       }
       const result = distillLesson(body);
       sendJson(res, result.ok ? 200 : 422, result);
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/worktrees") {
+      const project = String(url.searchParams.get("project") || "").trim();
+      const id = String(url.searchParams.get("id") || "").trim();
+      const projects = parseActiveProjects(readText(path.join(BRAIN_ROOT, "active-projects.md")));
+      const projMeta = projects.find((p) => p.project.toLowerCase() === project.toLowerCase());
+      const targetDir = expandHome(String(url.searchParams.get("path") || projMeta?.path || "").trim());
+      if (!targetDir || !fs.existsSync(targetDir)) {
+        sendJson(res, 400, { error: "Valid project or path is required" });
+        return;
+      }
+      if (id) {
+        try {
+          sendJson(res, 200, { ok: true, ...getWorktreeDiff(targetDir, id) });
+        } catch (err) {
+          sendJson(res, 400, { error: err.message });
+        }
+        return;
+      }
+      sendJson(res, 200, { ok: true, project: project || path.basename(targetDir), worktrees: listProjectWorktrees(targetDir) });
+      return;
+    }
+
+    if (req.method === "POST" && (url.pathname === "/api/worktrees/merge" || url.pathname === "/api/worktrees/remove")) {
+      const body = await parseBody(req);
+      const project = String(body.project || "").trim();
+      const id = String(body.id || "").trim();
+      const projects = parseActiveProjects(readText(path.join(BRAIN_ROOT, "active-projects.md")));
+      const projMeta = projects.find((p) => p.project.toLowerCase() === project.toLowerCase());
+      const targetDir = expandHome(String(body.path || projMeta?.path || "").trim());
+      if (!targetDir || !fs.existsSync(targetDir) || !id) {
+        sendJson(res, 400, { error: "Valid project/path and worktree id are required" });
+        return;
+      }
+      try {
+        const isMerge = url.pathname.endsWith("/merge");
+        const result = isMerge
+          ? mergeWorktree(targetDir, id, { autoCommit: Boolean(body.autoCommit) })
+          : removeWorktree(targetDir, id);
+        logActivity({
+          category: "control-plane",
+          action: isMerge ? "worktree_merged" : "worktree_removed",
+          project: project || path.basename(targetDir),
+          agent: "founder",
+          status: "ok",
+          summary: `${isMerge ? "Merged & cleaned" : "Discarded"} worktree ${id} (${result.branch})`,
+        });
+        sendJson(res, 200, result);
+      } catch (err) {
+        sendJson(res, 409, { error: err.message });
+      }
       return;
     }
 

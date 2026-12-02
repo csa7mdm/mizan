@@ -979,6 +979,65 @@ async function testBundleAAndDistillPreview() {
     });
     assert.equal(previewBlocked.status, 422);
     assert.equal(previewBlocked.json.ok, false);
+
+    // Phase 2: Worktree Diff, Merge & Discard API
+    // Commit pending changes in tmpRepo first so git merge is clean
+    spawnSync("git", ["add", "."], { cwd: tmpRepo, windowsHide: true });
+    spawnSync("git", ["commit", "-m", "clean before worktree merge test"], { cwd: tmpRepo, windowsHide: true });
+    const wtRoot = path.join(tmpRepo, ".mizan-worktrees");
+    fs.mkdirSync(wtRoot, { recursive: true });
+    const wtMergeDir = path.join(wtRoot, "WT-MERGE");
+    const wtDiscardDir = path.join(wtRoot, "WT-DISCARD");
+    spawnSync("git", ["worktree", "add", "-b", "mizan/wt-merge", wtMergeDir, "HEAD"], { cwd: tmpRepo, windowsHide: true });
+    spawnSync("git", ["worktree", "add", "-b", "mizan/wt-discard", wtDiscardDir, "HEAD"], { cwd: tmpRepo, windowsHide: true });
+    fs.writeFileSync(path.join(wtMergeDir, "feature-a.txt"), "hello from worktree\n", "utf8");
+
+    const wtList = await rawHttpRequest({
+      port,
+      method: "GET",
+      reqPath: `/api/worktrees?project=${encodeURIComponent("Demo Repo")}`,
+      headers: authHeaders,
+    });
+    assert.equal(wtList.status, 200);
+    assert.equal(wtList.json.worktrees.length, 2);
+
+    const wtDiff = await rawHttpRequest({
+      port,
+      method: "GET",
+      reqPath: `/api/worktrees?project=${encodeURIComponent("Demo Repo")}&id=WT-MERGE`,
+      headers: authHeaders,
+    });
+    assert.equal(wtDiff.status, 200);
+    assert.ok(wtDiff.json.diff.includes("feature-a.txt"));
+
+    const wtMerged = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/api/worktrees/merge",
+      headers: authHeaders,
+      body: { project: "Demo Repo", id: "WT-MERGE", autoCommit: true },
+    });
+    assert.equal(wtMerged.status, 200);
+    assert.equal(wtMerged.json.merged, true);
+    assert.equal(fs.existsSync(path.join(tmpRepo, "feature-a.txt")), true, "Merged worktree file must exist on main branch");
+
+    const wtRemoved = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/api/worktrees/remove",
+      headers: authHeaders,
+      body: { project: "Demo Repo", id: "WT-DISCARD" },
+    });
+    assert.equal(wtRemoved.status, 200);
+    assert.equal(wtRemoved.json.removed, true);
+
+    const wtAfter = await rawHttpRequest({
+      port,
+      method: "GET",
+      reqPath: `/api/worktrees?project=${encodeURIComponent("Demo Repo")}`,
+      headers: authHeaders,
+    });
+    assert.equal(wtAfter.json.worktrees.length, 0);
   } finally {
     proc.kill();
     await new Promise((r) => setTimeout(r, 250));
