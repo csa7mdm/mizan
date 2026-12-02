@@ -1364,17 +1364,20 @@
       document.getElementById("appMount").innerHTML = renderer(STATE);
     }
 
-    async function refreshState() {
+    async function refreshState(isAutoPoll = false) {
       try {
         STATE = await api("/api/state");
-        render();
+        const ae = document.activeElement;
+        const mount = document.getElementById("appMount");
+        const isTyping = isAutoPoll && ae && mount && mount.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName);
+        if (!isTyping) render();
         refreshSelectedLog();
       } catch {}
     }
 
     applyLanguageChrome();
-    refreshState();
-    setInterval(refreshState, 4000);
+    refreshState(false);
+    setInterval(() => refreshState(true), 4000);
     setInterval(refreshSelectedLog, 2000);
   </script>
 </body>
