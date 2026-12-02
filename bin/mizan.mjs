@@ -26,7 +26,17 @@ function runNode(relScript, args = []) {
 }
 
 if (cmd === "start") {
-  process.exit(runNode("action-center/server.mjs", rest));
+  const env = { ...process.env };
+  const pIdx = rest.indexOf("--port");
+  if (pIdx >= 0 && rest[pIdx + 1]) {
+    env.BRAIN_AC_PORT = String(rest[pIdx + 1]);
+  }
+  const res = spawnSync(process.execPath, [path.join(ROOT, "action-center/server.mjs")], {
+    stdio: "inherit",
+    cwd: ROOT,
+    env,
+  });
+  process.exit(res.status ?? 1);
 } else if (cmd === "connect") {
   process.exit(runNode("hub-mcp/connect.mjs", rest));
 } else if (cmd === "sync-feed") {

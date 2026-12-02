@@ -501,9 +501,22 @@ function tripCircuitBreaker(worker, reason) {
   sendOptionalPushAlert(`Brain v2 Circuit Breaker: ${worker.project}`, `[${worker.personaName}] ${reason}`);
 }
 
+function ensureWorktreeGitExclude(projectPath) {
+  try {
+    const excludePath = path.join(projectPath, ".git", "info", "exclude");
+    if (!fs.existsSync(path.dirname(excludePath))) return;
+    const cur = readText(excludePath);
+    if (!cur.split(/\r?\n/).some((l) => l.trim() === ".mizan-worktrees/" || l.trim() === ".mizan-worktrees")) {
+      const prefix = cur && !cur.endsWith("\n") ? "\n" : "";
+      fs.appendFileSync(excludePath, `${prefix}.mizan-worktrees/\n`, "utf8");
+    }
+  } catch {}
+}
+
 function createIsolatedWorktree(projectPath, workerId) {
   try {
     if (!fs.existsSync(path.join(projectPath, ".git"))) return null;
+    ensureWorktreeGitExclude(projectPath);
     const wtRoot = path.join(projectPath, ".mizan-worktrees");
     fs.mkdirSync(wtRoot, { recursive: true });
     const wtPath = path.join(wtRoot, workerId);
@@ -535,6 +548,7 @@ function listProjectWorktrees(projectPath) {
   if (!dir) return [];
   const wtRoot = path.join(dir, ".mizan-worktrees");
   if (!fs.existsSync(wtRoot)) return [];
+  ensureWorktreeGitExclude(dir);
   const out = [];
   try {
     for (const entry of fs.readdirSync(wtRoot, { withFileTypes: true })) {
@@ -3332,6 +3346,21 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     sendJson(res, 500, { error: err?.message || "Internal server error" });
   }
+});
+
+server.on("error", (err) => {
+  if (err && err.code === "EADDRINUSE") {
+    console.log(`\n[Mizan] Action Center is already running on http://${HOST}:${PORT}`);
+    console.log(`        Open it directly: http://127.0.0.1:${PORT}/?token=${AC_TOKEN}`);
+    console.log(`        Or run on another port: node bin/mizan.mjs start --port ${PORT + 1}\n`);
+    process.exit(0);
+  }
+  if (err && err.code === "EACCES") {
+    console.error(`\n[Mizan] Permission denied binding to port ${PORT}. Try a higher port: node bin/mizan.mjs start --port 4322\n`);
+    process.exit(1);
+  }
+  console.error(`\n[Mizan] Server error: ${err?.message || err}\n`);
+  process.exit(1);
 });
 
 server.listen(PORT, HOST, () => {
