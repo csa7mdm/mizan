@@ -1,4 +1,6 @@
 /**
+ * @id atc
+ * @name Air-Traffic Ops (Grid)
  * Mizan Layout Plugin: Air-Traffic Ops Grid (`atc`)
  * Drop-in plugin demonstrating the Headless State + window.MizanLayouts contract.
  * Shows ALL projects simultaneously in a dense live radar grid with 1-click focus jump.

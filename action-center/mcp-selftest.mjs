@@ -1077,12 +1077,39 @@ async function testBundleAAndDistillPreview() {
     });
     assert.equal(onbAfter.json.projectsCount, 2);
 
-    // Phase 3: Layout Plugin serving + path traversal guard
+    // Phase 3 & 4: Dynamic Layout Plugin discovery, Tiling plugin, Feeds, Kaizen & ROI APIs
+    const pluginsRes = await rawHttpRequest({ port, method: "GET", reqPath: "/api/plugins", headers: authHeaders });
+    assert.equal(pluginsRes.status, 200);
+    assert.ok(pluginsRes.json.plugins.some((p) => p.id === "atc"), "Expected atc plugin discovered");
+    assert.ok(pluginsRes.json.plugins.some((p) => p.id === "tiling"), "Expected tiling plugin discovered");
+
     const pluginOk = await rawHttpRequest({ port, method: "GET", reqPath: "/plugins/atc-grid.js" });
     assert.equal(pluginOk.status, 200);
     assert.ok(String(pluginOk.text || "").includes('registerLayout("atc"'));
+    const tilingOk = await rawHttpRequest({ port, method: "GET", reqPath: "/plugins/tiling-split.js" });
+    assert.equal(tilingOk.status, 200);
+    assert.ok(String(tilingOk.text || "").includes('registerLayout("tiling"'));
     const pluginBad = await rawHttpRequest({ port, method: "GET", reqPath: "/plugins/..%2Fserver.mjs" });
     assert.equal(pluginBad.status, 400, "Plugin path traversal must be blocked with 400");
+
+    // Kaizen candidates + Local ROI + Feeds
+    fs.writeFileSync(
+      path.join(tmpBrain, "LESSONS-PENDING.jsonl"),
+      JSON.stringify({ tag: "git", summary: "Stale diff", fix: "Use SHA-256 receipt" }) + "\n",
+      "utf8"
+    );
+    const kaizenRes = await rawHttpRequest({ port, method: "GET", reqPath: "/api/kaizen/candidates", headers: authHeaders });
+    assert.equal(kaizenRes.status, 200);
+    assert.ok(kaizenRes.json.candidates.length >= 1, "Expected pending Kaizen candidate");
+
+    const roiRes = await rawHttpRequest({ port, method: "GET", reqPath: "/api/roi/summary", headers: authHeaders });
+    assert.equal(roiRes.status, 200);
+    assert.equal(roiRes.json.roi.zeroTelemetry, true);
+    assert.ok(roiRes.json.roi.diffVerifications >= 1);
+
+    const feedsRes = await rawHttpRequest({ port, method: "GET", reqPath: "/api/feeds", headers: authHeaders });
+    assert.equal(feedsRes.status, 200);
+    assert.ok(Array.isArray(feedsRes.json.feeds));
   } finally {
     proc.kill();
     await new Promise((r) => setTimeout(r, 250));

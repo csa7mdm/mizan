@@ -6,6 +6,7 @@ import path from "node:path";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { distillLesson, scanInboundMarkdown } from "../ops/distill-lesson.mjs";
+import { syncCommunityFeed } from "../ops/feed-sync.mjs";
 
 function expandHome(p) {
   if (!p) return p;
@@ -1413,6 +1414,100 @@ function writeBroadcastMarkdown(broadcast) {
   fs.writeFileSync(filePath, md, "utf8");
 }
 
+function listLayoutPlugins() {
+  const dir = path.join(__dirname, "plugins");
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  try {
+    for (const f of fs.readdirSync(dir).filter((x) => /^[a-z0-9_-]+\.js$/i.test(x)).sort()) {
+      const head = readText(path.join(dir, f)).slice(0, 600);
+      const idMatch = head.match(/@id\s+([a-z0-9_-]+)/i);
+      const nameMatch = head.match(/@name\s+([^\r\n]+)/i);
+      const id = idMatch ? idMatch[1].trim() : f.replace(/\.js$/i, "");
+      const name = nameMatch ? nameMatch[1].trim() : id;
+      out.push({ id, name, file: f, url: `/plugins/${f}` });
+    }
+  } catch {}
+  return out;
+}
+
+function getFeedsConfig() {
+  const feedsPath = path.join(OPS_DIR, "FEEDS.json");
+  const cfg = readJson(feedsPath, null);
+  const localStarter = path.join(BRAIN_ROOT, "feed", "lessons");
+  const defaultFeeds = fs.existsSync(localStarter)
+    ? [{ id: "mizan-starter", name: "Mizan Official Signed Feed (Local)", source: localStarter, enabled: true }]
+    : [];
+  const feeds = Array.isArray(cfg?.feeds) && cfg.feeds.length ? cfg.feeds : defaultFeeds;
+  const commDir = path.join(BRAIN_ROOT, "knowledge", "community");
+  let communityFiles = [];
+  try {
+    if (fs.existsSync(commDir)) {
+      communityFiles = fs.readdirSync(commDir).filter((f) => f.toLowerCase().endsWith(".md")).sort();
+    }
+  } catch {}
+  return { feeds, communityFiles };
+}
+
+function getKaizenCandidates(limit = 10) {
+  const out = [];
+  const pendingRaw = readText(path.join(BRAIN_ROOT, "LESSONS-PENDING.jsonl"));
+  for (const line of pendingRaw.split(/\r?\n/).filter(Boolean)) {
+    try {
+      const row = JSON.parse(line);
+      out.push({
+        source: "lessons-pending",
+        domain_tag: row.tag || row.domain_tag || "general",
+        root_cause_summary: row.summary || row.root_cause_summary || row.lesson || String(row.text || ""),
+        mitigation_steps: Array.isArray(row.mitigation_steps) ? row.mitigation_steps : [row.fix || row.lesson || "Apply verified fix"],
+        ts: row.ts || "",
+      });
+    } catch {}
+  }
+  const act = readRecentActivity({ limit: 50 });
+  for (const a of act) {
+    if (!a.lesson) continue;
+    out.push({
+      source: "activity-log",
+      domain_tag: a.category || "general",
+      root_cause_summary: a.summary || a.action || "Observed incident",
+      mitigation_steps: [a.lesson],
+      ts: a.ts || "",
+    });
+  }
+  return out.slice(0, limit);
+}
+
+function computeLocalRoi(live) {
+  const BASELINE_PREFIX = 50644;
+  const metrics = Object.values(live?.agentsMetrics || {});
+  const avgPrefix = metrics.length
+    ? Math.round(metrics.reduce((s, m) => s + (m.estimatedPrefixTokens || 0), 0) / metrics.length)
+    : 0;
+  const prefixSavedPerTurn = metrics.length ? Math.max(0, BASELINE_PREFIX - avgPrefix) : 0;
+  const recent = readRecentActivity({ limit: 200 });
+  let breakerTrips = 0;
+  let diffVerifications = 0;
+  let worktreeMerges = 0;
+  for (const r of recent) {
+    if (r.action === "circuit_breaker_tripped") breakerTrips++;
+    if (r.action === "fresh_diff_verify") diffVerifications++;
+    if (r.action === "worktree_merged") worktreeMerges++;
+  }
+  const receipts = Object.values(readJson(VERIFICATION_RECEIPTS_PATH, { receipts: {} }).receipts || {});
+  return {
+    avgPrefixTokens: avgPrefix,
+    baselinePrefixTokens: BASELINE_PREFIX,
+    prefixSavedPerTurn,
+    prefixReductionPct: metrics.length ? Math.round((prefixSavedPerTurn / BASELINE_PREFIX) * 100) : 0,
+    breakerTrips,
+    diffVerifications,
+    worktreeMerges,
+    stampedReceipts: receipts.length,
+    zeroTelemetry: true,
+  };
+}
+
 function getFullState() {
   runStallWatchdog();
   const board = readJson(path.join(OPS_DIR, "EXECUTION-BOARD.json"), { phases: [] });
@@ -1452,6 +1547,10 @@ function getFullState() {
     projectBoards,
     projectReceipts,
     projectWorktrees,
+    layoutPlugins: listLayoutPlugins(),
+    feedsSummary: getFeedsConfig(),
+    kaizenCandidates: getKaizenCandidates(6),
+    localRoi: computeLocalRoi(live),
     fleet: { ...fleet, agents: enrichedAgents },
     decisions,
     decisionsLog,
@@ -2776,6 +2875,60 @@ const server = http.createServer(async (req, res) => {
       }
       const result = distillLesson(body);
       sendJson(res, result.ok ? 200 : 422, result);
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/plugins") {
+      sendJson(res, 200, { ok: true, plugins: listLayoutPlugins() });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/feeds") {
+      sendJson(res, 200, { ok: true, ...getFeedsConfig() });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/feeds/sync") {
+      const body = await parseBody(req);
+      const cfg = getFeedsConfig();
+      const target =
+        String(body.source || "").trim() ||
+        cfg.feeds.find((f) => f.id === body.feedId)?.source ||
+        cfg.feeds[0]?.source ||
+        "";
+      if (!target) {
+        sendJson(res, 400, { error: "No feed source configured or provided" });
+        return;
+      }
+      try {
+        const resSync = syncCommunityFeed({
+          source: target,
+          brainRoot: BRAIN_ROOT,
+          trustedKeyIds: Array.isArray(body.trustedKeyIds) ? body.trustedKeyIds : null,
+        });
+        logActivity({
+          category: "control-plane",
+          action: "community_feed_synced",
+          project: "Brain v2",
+          agent: "founder",
+          status: "ok",
+          summary: `Synced signed feed (${resSync.acceptedCount} accepted, ${resSync.rejectedCount} rejected)`,
+        });
+        sendJson(res, 200, resSync);
+      } catch (err) {
+        sendJson(res, 400, { error: err.message });
+      }
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/kaizen/candidates") {
+      sendJson(res, 200, { ok: true, candidates: getKaizenCandidates(12) });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/roi/summary") {
+      const fleet = readJson(path.join(OPS_DIR, "FLEET-STATUS.json"), { agents: [] });
+      sendJson(res, 200, { ok: true, roi: computeLocalRoi(computeLiveTelemetry(fleet)) });
       return;
     }
 

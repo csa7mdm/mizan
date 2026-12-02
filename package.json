@@ -1,0 +1,23 @@
+{
+  "name": "mizan-os",
+  "version": "1.2.0",
+  "description": "Local-first multi-agent coding control plane, zero-dep Node 24 SQLite FTS5 Hub MCP, and fail-closed Ed25519 signed knowledge feeds.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "mizan": "./bin/mizan.mjs"
+  },
+  "scripts": {
+    "start": "node action-center/server.mjs",
+    "connect": "node hub-mcp/connect.mjs",
+    "sync-feed": "node ops/feed-sync.mjs --source feed/lessons",
+    "test": "node bin/mizan.mjs test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/csa7mdm/mizan.git"
+  }
+}
