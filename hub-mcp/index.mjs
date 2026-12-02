@@ -47,16 +47,16 @@ function safeStatMtime(p) {
 
 function listKnowledgeFiles() {
   const kbDir = path.join(BRAIN_ROOT, "knowledge");
-  try {
-    if (!fs.existsSync(kbDir)) return [];
-    return fs
-      .readdirSync(kbDir)
-      .filter((f) => f.toLowerCase().endsWith(".md"))
-      .sort()
-      .map((f) => path.join(kbDir, f));
-  } catch {
-    return [];
+  const out = [];
+  for (const dir of [kbDir, path.join(kbDir, "community")]) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      for (const f of fs.readdirSync(dir).filter((x) => x.toLowerCase().endsWith(".md")).sort()) {
+        out.push(path.join(dir, f));
+      }
+    } catch {}
   }
+  return out;
 }
 
 function ensureIndexFresh() {

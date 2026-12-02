@@ -722,6 +722,12 @@ function searchKnowledgeLocal(query, limit = 8) {
     for (const f of fs.readdirSync(kbDir).filter((x) => x.toLowerCase().endsWith(".md")).sort()) {
       sources.push({ src: `kb:${f.replace(/\.md$/i, "").toLowerCase()}`, file: path.join(kbDir, f) });
     }
+    const commDir = path.join(kbDir, "community");
+    if (fs.existsSync(commDir)) {
+      for (const f of fs.readdirSync(commDir).filter((x) => x.toLowerCase().endsWith(".md")).sort()) {
+        sources.push({ src: `community:${f.replace(/\.md$/i, "").toLowerCase()}`, file: path.join(commDir, f) });
+      }
+    }
   }
   sources.push({ src: "lessons", file: path.join(BRAIN_ROOT, "LESSONS.md") });
 

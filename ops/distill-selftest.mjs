@@ -7,6 +7,8 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -17,6 +19,7 @@ import {
   scanInboundMarkdown,
   MAX_PAYLOAD_BYTES,
 } from "./distill-lesson.mjs";
+import { syncCommunityFeed } from "./feed-sync.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const cliPath = path.join(__dirname, "distill-lesson.mjs");
@@ -142,4 +145,32 @@ const evilScan = scanInboundMarkdown(evilMd);
 assert.equal(evilScan.safe, false, "Hidden HTML prompt injection in .md must be blocked");
 assert.ok(evilScan.findings.length >= 1);
 
-console.log("PASS: ops/distill-selftest.mjs (all 10 adversarial privacy, fail-closed, Ed25519 & .md scan checks passed)");
+// 11. Zero-Server Signed Feed Subscriber (ops/feed-sync.mjs): valid accepted, tampered & untrusted rejected
+const tmpFeed = fs.mkdtempSync(path.join(os.tmpdir(), "mizan-feed-src-"));
+const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), "mizan-feed-brain-"));
+try {
+  const otherKp = generateKeypair();
+  const otherSigned = signLesson(res.payload, otherKp.privateKeyPem, otherKp.publicKeyPem);
+  fs.writeFileSync(path.join(tmpFeed, "01-valid.json"), JSON.stringify(signed, null, 2), "utf8");
+  fs.writeFileSync(path.join(tmpFeed, "02-tampered.json"), JSON.stringify(tampered, null, 2), "utf8");
+  fs.writeFileSync(path.join(tmpFeed, "03-untrusted.json"), JSON.stringify(otherSigned, null, 2), "utf8");
+
+  const syncRes = syncCommunityFeed({
+    source: tmpFeed,
+    brainRoot: tmpBrain,
+    trustedKeyIds: [kp.keyId],
+  });
+  assert.equal(syncRes.ok, true);
+  assert.equal(syncRes.scanned, 3);
+  assert.equal(syncRes.acceptedCount, 1, "Only the valid, trusted-key signed lesson should be accepted");
+  assert.equal(syncRes.rejectedCount, 2, "Tampered and untrusted-key lessons must be rejected");
+  const commFile = path.join(tmpBrain, "knowledge", "community", "node-windows.md");
+  assert.equal(fs.existsSync(commFile), true, "Verified lesson must be written to knowledge/community/<domain>.md");
+  const commText = fs.readFileSync(commFile, "utf8");
+  assert.equal(commText.includes(kp.keyId.slice(0, 8)), true);
+} finally {
+  fs.rmSync(tmpFeed, { recursive: true, force: true });
+  fs.rmSync(tmpBrain, { recursive: true, force: true });
+}
+
+console.log("PASS: ops/distill-selftest.mjs (all 11 adversarial privacy, fail-closed, Ed25519, .md scan & feed-sync checks passed)");
