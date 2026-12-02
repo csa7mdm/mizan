@@ -5,12 +5,15 @@ brain-backup-*/
 .env*
 auth.json
 *credentials*
+
 ops/.ac-token
 ops/.notify-webhook
 ops/*.sqlite*
-ops/health-snapshot.json
-07-WEEKLY-OS-HEALTH.md
 _scratch/
+ops/.founder-telemetry.jsonl
+ops/.mission-logs/
 ops/ACTIVITY-LOG.jsonl
 ops/ARENA-HISTORY.json
 ops/boards/
+ops/VERIFICATION-RECEIPTS.json
+ops/.mizan-ed25519*

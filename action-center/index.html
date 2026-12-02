@@ -839,6 +839,7 @@
           body: JSON.stringify({ project }),
         });
         VERIFY_DIFF_RESULT = { project, ...res };
+        await refreshState();
       } catch (err) {
         VERIFY_DIFF_RESULT = { project, verdict: "ERROR", output: err.message };
       }
@@ -902,11 +903,30 @@
         const projNode = (state.hierarchy || []).find((h) => h.project === proj.project) || { sessions: [], activeCount: 0 };
         const projWorkers = (state.missionWorkers || []).filter((w) => w.project.toLowerCase() === proj.project.toLowerCase());
         const combinedAgents = [
-          ...projWorkers.map((w) => ({ id: w.id, label: `${w.personaName} (${w.cliRunner})`, status: w.status, tool: w.cliRunner, isWorker: true })),
+          ...projWorkers.map((w) => ({
+            id: w.id,
+            label: `${w.personaName} (${w.cliRunner})${w.portRange ? ` [:${w.portRange}]` : ""}`,
+            status: w.status,
+            tool: w.cliRunner,
+            isWorker: true,
+          })),
           ...(projNode.sessions || [])
             .filter((s) => !projWorkers.some((w) => w.id === s.id))
             .map((s) => ({ id: s.id, label: s.role || s.agentName || s.agentId, status: s.status, tool: s.lastTool || s.branch || "", isWorker: false })),
         ];
+        const receipt = state.projectReceipts?.[proj.project] || null;
+        const receiptBadgeHtml = receipt
+          ? receipt.stale
+            ? `<span class="badge b-yellow" title="${esc(receipt.staleReason || "Modified after verification")}">${LANG === "ar" ? "الفحص قديم (تعدّل بعده)" : "STALE — EDITED AFTER VERIFY"}</span>`
+            : `<span class="badge ${receipt.effectiveVerdict === "FAIL" ? "b-red" : "b-green"}" title="SHA ${esc((receipt.diffHash || "").slice(0, 10))} | ${esc(receipt.reviewer || "")}">${LANG === "ar" ? "مفحوص: " : "VERIFIED: "}${esc(receipt.effectiveVerdict)}</span>`
+          : "";
+        const lint = proj.agentsLint || null;
+        const lintBadgeHtml = lint && lint.exists
+          ? `<span class="badge ${lint.status === "bloated" ? "b-yellow" : "b-green"}" title="${esc((lint.warnings || []).join(" | ") || `~${lint.estimatedTokens} tokens`)}">AGENTS.md ${lint.status === "bloated" ? "BLOATED" : "LEAN"} (${lint.maxLines}L)</span>`
+          : "";
+        const fsBadgeHtml = proj.fsWarning
+          ? `<span class="badge b-yellow" title="${esc(proj.fsWarning)}">${LANG === "ar" ? "تنبيه قرص (exFAT/WSL)" : "FS GUARD"}</span>`
+          : "";
         if (!SELECTED_AGENT_ID && combinedAgents.length) SELECTED_AGENT_ID = combinedAgents[0].id;
         const activeTools = [...new Set(combinedAgents.map((a) => a.tool).filter(Boolean))];
         const projDecisions = (state.decisions?.items || []).filter(
@@ -976,6 +996,9 @@
                       <span class="badge b-blue">${esc(t("agentsCount", combinedAgents.length))}</span>
                       ${activeTools.map((tl) => `<span class="badge b-purple">Tool: ${esc(tl)}</span>`).join("")}
                       <span class="badge ${proj.handoff?.exists ? "b-green" : "b-muted"}">${proj.handoff?.exists ? `HANDOFF ${proj.handoff.ageHours}h` : "No HANDOFF"}</span>
+                      ${receiptBadgeHtml}
+                      ${lintBadgeHtml}
+                      ${fsBadgeHtml}
                     </div>
                   </div>
                   <div style="display:flex;gap:7px;flex-wrap:wrap">

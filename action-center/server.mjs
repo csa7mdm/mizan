@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { distillLesson, scanInboundMarkdown } from "../ops/distill-lesson.mjs";
 
 function expandHome(p) {
   if (!p) return p;
@@ -133,10 +134,16 @@ const VALID_ACTIVITY_CATEGORY = new Set(["control-plane", "browser", "mobile-and
 const MISSION_LOGS_DIR = path.join(OPS_DIR, ".mission-logs");
 const BOARDS_DIR = path.join(OPS_DIR, "boards");
 const ARENA_HISTORY_PATH = path.join(OPS_DIR, "ARENA-HISTORY.json");
+const VERIFICATION_RECEIPTS_PATH = path.join(OPS_DIR, "VERIFICATION-RECEIPTS.json");
 const STALL_THRESHOLD_MS = Math.max(200, Number(process.env.BRAIN_AC_STALL_MS || 4 * 60 * 1000));
 const MAX_WORKER_RUNTIME_MS = Math.max(500, Number(process.env.BRAIN_AC_MAX_RUNTIME_MS || 15 * 60 * 1000));
 const LOOP_ERROR_THRESHOLD = Math.max(2, Number(process.env.BRAIN_AC_LOOP_THRESHOLD || 3));
-const ACTIVE_WORKERS = new Map(); // workerId -> { id, pid, personaId, personaName, cliRunner, project, worktreePath, branch, status, startedAt, startedMs, lastOutputAt, lastSnippet, errorCounts, blockerReason, stallNotified, exitCode, logFile, proc }
+const NGRAM_REPEAT_THRESHOLD = Math.max(2, Number(process.env.BRAIN_AC_NGRAM_REPEATS || 2));
+const PORT_BLOCK_BASE = 4400;
+const PORT_BLOCK_STEP = 10;
+const ALLOCATED_PORT_BLOCKS = new Map(); // workerId -> basePort
+const FS_TYPE_CACHE = new Map(); // driveRoot -> fsType string
+const ACTIVE_WORKERS = new Map(); // workerId -> { id, pid, personaId, personaName, cliRunner, project, worktreePath, branch, portBase, fsWarning, status, startedAt, startedMs, lastOutputAt, lastSnippet, recentLines, errorCounts, blockerReason, stallNotified, exitCode, logFile, proc }
 const ARENA_RUNS = new Map(); // runId -> { id, prompt, project, createdAt, models: { [id]: { status, text, latencyMs, startedAt, error } }, clients: Set<res> }
 const NOTIFIED_STALLS = new Set();
 const DISMISSED_DISCOVERED = new Map(); // id -> mtimeMs
@@ -464,6 +471,7 @@ function sendOptionalPushAlert(title, body) {
 function tripCircuitBreaker(worker, reason) {
   if (!worker || worker.status === "blocked" || worker.status === "stopped") return;
   killProcessTree(worker.proc);
+  releasePortBlock(worker.id);
   worker.status = "blocked";
   worker.blockerReason = `Circuit Breaker tripped: ${reason}`;
   try {
@@ -518,6 +526,186 @@ function createIsolatedWorktree(projectPath, workerId) {
   } catch {
     return null;
   }
+}
+
+function allocatePortBlock(workerId) {
+  const used = new Set(ALLOCATED_PORT_BLOCKS.values());
+  let base = PORT_BLOCK_BASE;
+  while (used.has(base) && base < PORT_BLOCK_BASE + PORT_BLOCK_STEP * 50) {
+    base += PORT_BLOCK_STEP;
+  }
+  ALLOCATED_PORT_BLOCKS.set(workerId, base);
+  return { base, end: base + PORT_BLOCK_STEP - 1, range: `${base}-${base + PORT_BLOCK_STEP - 1}` };
+}
+
+function releasePortBlock(workerId) {
+  ALLOCATED_PORT_BLOCKS.delete(workerId);
+}
+
+function detectFsHazard(targetPath) {
+  const p = String(targetPath || "");
+  if (!p) return null;
+  const norm = p.replace(/\\/g, "/");
+  if (/^\/mnt\/[a-z]\//i.test(norm)) {
+    return "WSL2 /mnt/<drive> 9P bridge detected (10-20x I/O slowdown). Move repo to native Linux FS or native Windows path.";
+  }
+  if (process.platform === "win32") {
+    const m = p.match(/^([A-Za-z]:)[\\/]/);
+    if (m) {
+      const drive = m[1].toUpperCase();
+      let fsType = FS_TYPE_CACHE.get(drive);
+      if (fsType === undefined) {
+        fsType = "";
+        try {
+          const out = execFileSync("fsutil", ["fsinfo", "volumeinfo", `${drive}\\`], {
+            encoding: "utf8",
+            windowsHide: true,
+            timeout: 2500,
+          });
+          const fm = out.match(/File System Name\s*:\s*(\S+)/i);
+          if (fm) fsType = fm[1].toUpperCase();
+        } catch {}
+        FS_TYPE_CACHE.set(drive, fsType);
+      }
+      if (fsType === "EXFAT" || fsType === "FAT32") {
+        return `${drive}\\ is ${fsType} (symlinks/junctions unsupported; git worktrees require safe.directory & slower metadata I/O).`;
+      }
+    }
+  }
+  return null;
+}
+
+function detect3GramLoop(recentLines, repeatThreshold = NGRAM_REPEAT_THRESHOLD) {
+  if (!Array.isArray(recentLines) || recentLines.length < 6) return null;
+  const n = recentLines.length;
+  const g0 = recentLines[n - 3];
+  const g1 = recentLines[n - 2];
+  const g2 = recentLines[n - 1];
+  if (!g0 || !g1 || !g2) return null;
+  const sig = `${g0} || ${g1} || ${g2}`;
+  let hits = 0;
+  for (let i = 0; i <= n - 3; i++) {
+    if (recentLines[i] === g0 && recentLines[i + 1] === g1 && recentLines[i + 2] === g2) {
+      hits++;
+      i += 2; // count non-overlapping occurrences
+    }
+  }
+  return hits >= repeatThreshold ? { count: hits, signature: sig.slice(0, 140) } : null;
+}
+
+function computeGitTreeHash(dir) {
+  if (!dir || !fs.existsSync(dir)) return null;
+  try {
+    const gitHead = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: dir,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 5000,
+    }).trim();
+    const statusOut = execFileSync("git", ["status", "--short"], {
+      cwd: dir,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 6000,
+    }).trim();
+    const diffOut = execFileSync("git", ["diff"], {
+      cwd: dir,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 8000,
+    }).trim();
+    const diffHash = crypto
+      .createHash("sha256")
+      .update(`${gitHead}\n---\n${statusOut}\n---\n${diffOut}`, "utf8")
+      .digest("hex");
+    return { gitHead, statusOut, diffOut, diffHash };
+  } catch {
+    return null;
+  }
+}
+
+function saveVerificationReceipt(project, targetDir, data) {
+  const store = readJson(VERIFICATION_RECEIPTS_PATH, { receipts: {} });
+  if (!store.receipts || typeof store.receipts !== "object") store.receipts = {};
+  const key = project || path.basename(targetDir || "workspace");
+  const entry = {
+    project: key,
+    path: targetDir,
+    verdict: data.verdict,
+    reviewer: data.reviewer,
+    gitHead: data.gitHead || "",
+    diffHash: data.diffHash || "",
+    diffLines: Number(data.diffLines || 0),
+    statusFiles: Number(data.statusFiles || 0),
+    verifiedAt: new Date().toISOString(),
+  };
+  store.receipts[key] = entry;
+  store.updatedAt = entry.verifiedAt;
+  writeJson(VERIFICATION_RECEIPTS_PATH, store);
+  return { ...entry, stale: false, effectiveVerdict: entry.verdict, staleReason: null };
+}
+
+function evaluateVerificationReceipt(project, targetDir) {
+  const store = readJson(VERIFICATION_RECEIPTS_PATH, { receipts: {} });
+  const key = project || path.basename(targetDir || "");
+  const receipt = store.receipts?.[key];
+  if (!receipt) return null;
+  const dir = targetDir || receipt.path;
+  if (!dir || !fs.existsSync(dir)) {
+    return { ...receipt, stale: false, effectiveVerdict: receipt.verdict, staleReason: null };
+  }
+  const live = computeGitTreeHash(dir);
+  if (!live) {
+    return { ...receipt, stale: false, effectiveVerdict: receipt.verdict, staleReason: null };
+  }
+  const changed = live.diffHash !== receipt.diffHash || live.gitHead !== receipt.gitHead;
+  return {
+    ...receipt,
+    stale: changed,
+    effectiveVerdict: changed ? "STALE" : receipt.verdict,
+    staleReason: changed ? "Working tree or HEAD modified after verification" : null,
+    currentGitHead: live.gitHead,
+    currentDiffHash: live.diffHash,
+  };
+}
+
+function lintAgentsFile(projectPath) {
+  const dir = expandHome(String(projectPath || "").trim());
+  if (!dir || !fs.existsSync(dir)) {
+    return { exists: false, status: "missing", files: [], maxLines: 0, estimatedTokens: 0, hasDirTree: false, warnings: [] };
+  }
+  const candidates = ["AGENTS.md", "CLAUDE.md"];
+  const files = [];
+  let maxLines = 0;
+  let totalTokens = 0;
+  let hasDirTree = false;
+  const warnings = [];
+
+  for (const name of candidates) {
+    const fp = path.join(dir, name);
+    if (!fs.existsSync(fp)) continue;
+    const text = readText(fp);
+    const lines = text ? text.split(/\r?\n/).length : 0;
+    const bytes = Buffer.byteLength(text, "utf8");
+    const tokens = Math.round(bytes / 4);
+    const asciiTree = /[├└│]──/.test(text) || (text.match(/^\s{2,}[-*]\s+[\w.-]+\/\s*$/gm) || []).length > 15;
+    if (lines > maxLines) maxLines = lines;
+    totalTokens += tokens;
+    if (asciiTree) hasDirTree = true;
+    files.push({ name, lines, estimatedTokens: tokens, hasDirTree: asciiTree });
+    if (lines > 150) {
+      warnings.push(`${name} has ${lines} lines (>150 limit; ETH Zurich arXiv:2602.11988 shows bloat cuts success & adds >20% token cost).`);
+    }
+    if (asciiTree) {
+      warnings.push(`${name} contains an auto-generated directory tree; remove it and let agents discover structure on demand.`);
+    }
+  }
+
+  if (!files.length) {
+    return { exists: false, status: "missing", files: [], maxLines: 0, estimatedTokens: 0, hasDirTree: false, warnings: [] };
+  }
+  const status = maxLines > 150 || hasDirTree ? "bloated" : "lean";
+  return { exists: true, status, files, maxLines, estimatedTokens: totalTokens, hasDirTree, warnings };
 }
 
 function searchKnowledgeLocal(query, limit = 8) {
@@ -851,6 +1039,10 @@ function getMissionWorkersSnapshot() {
       personaName: w.personaName,
       cliRunner: w.cliRunner,
       project: w.project,
+      portBase: w.portBase || null,
+      portRange: w.portRange || null,
+      fsWarning: w.fsWarning || null,
+      blockerReason: w.blockerReason || null,
       status: w.status,
       startedAt: w.startedAt,
       exitCode: w.exitCode,
@@ -1009,6 +1201,8 @@ function parseActiveProjects(md) {
       stack: cols[2] || "",
       notes: cols[3] || "",
       handoff: getHandoffInfo(projPath),
+      agentsLint: lintAgentsFile(projPath),
+      fsWarning: detectFsHazard(projPath),
     });
   }
   return rows;
@@ -1135,6 +1329,11 @@ function getFullState() {
 
   const hierarchy = buildHierarchy(live.projects, mergedLiveSessions, directives, enrichedAgents);
   const projectBoards = loadAllProjectBoards(live.projects);
+  const projectReceipts = {};
+  for (const pr of live.projects || []) {
+    const r = evaluateVerificationReceipt(pr.project, pr.path);
+    if (r) projectReceipts[pr.project] = r;
+  }
   const missionWorkers = getMissionWorkersSnapshot();
   const needsAttention = computeNeedsAttention(mergedLiveSessions, decisions, missionWorkers);
   const arenaHistory = readJson(ARENA_HISTORY_PATH, { runs: [] });
@@ -1143,6 +1342,7 @@ function getFullState() {
     serverTime: new Date().toISOString(),
     board,
     projectBoards,
+    projectReceipts,
     fleet: { ...fleet, agents: enrichedAgents },
     decisions,
     decisionsLog,
@@ -1923,21 +2123,40 @@ const server = http.createServer(async (req, res) => {
 
       const launched = [];
       const useWorktree = Boolean(body.useWorktree);
+      const fsWarning = detectFsHazard(projectPath);
       for (const pid of personaIds) {
         const persona = pMap[pid];
         if (!persona) continue;
         const workerId = `W-${Date.now().toString(36).toUpperCase()}-${pid.slice(0, 4).toUpperCase()}`;
+        const portBlock = allocatePortBlock(workerId);
         const wtInfo = useWorktree ? createIsolatedWorktree(projectPath, workerId) : null;
         const runCwd = wtInfo ? wtInfo.worktreePath : projectPath;
-        const fullPrompt = `${persona.promptPrefix}\n\nProject: ${project}\nMission Goal: ${goal}\nRules: Stay strictly within scope. Report concrete output concisely.`;
+        const fullPrompt = `${persona.promptPrefix}\n\nProject: ${project}\nMission Goal: ${goal}\nAllocated Port Block: ${portBlock.range} (use MIZAN_PORT=${portBlock.base})\nRules: Stay strictly within scope. Report concrete output concisely.`;
         const spec = buildCliCommand(persona.cliRunner, fullPrompt, runCwd);
-        if (!spec) continue;
+        if (!spec) {
+          releasePortBlock(workerId);
+          continue;
+        }
 
         const logFile = path.join(MISSION_LOGS_DIR, `${workerId}.log`);
-        fs.writeFileSync(logFile, `=== ${workerId} | ${persona.name} (${persona.cliRunner}) ===\nProject: ${project} (${runCwd})\n${wtInfo ? `Worktree Branch: ${wtInfo.branch}\n` : ""}Goal: ${goal}\n\n`, "utf8");
+        fs.writeFileSync(
+          logFile,
+          `=== ${workerId} | ${persona.name} (${persona.cliRunner}) ===\nProject: ${project} (${runCwd})\nPort Block: ${portBlock.range} (MIZAN_PORT=${portBlock.base})\n${wtInfo ? `Worktree Branch: ${wtInfo.branch}\n` : ""}${fsWarning ? `FS Warning: ${fsWarning}\n` : ""}Goal: ${goal}\n\n`,
+          "utf8"
+        );
         const outStream = fs.createWriteStream(logFile, { flags: "a" });
 
-        const proc = spawn(spec.cmd, spec.args, { cwd: spec.cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+        const proc = spawn(spec.cmd, spec.args, {
+          cwd: spec.cwd,
+          env: {
+            ...process.env,
+            MIZAN_PORT: String(portBlock.base),
+            PORT: String(portBlock.base),
+            MIZAN_PORT_RANGE: portBlock.range,
+          },
+          windowsHide: true,
+          stdio: ["pipe", "pipe", "pipe"],
+        });
         proc.stdout.pipe(outStream);
         proc.stderr.pipe(outStream);
 
@@ -1952,11 +2171,15 @@ const server = http.createServer(async (req, res) => {
           project,
           worktreePath: wtInfo ? wtInfo.worktreePath : null,
           branch: wtInfo ? wtInfo.branch : "mission",
+          portBase: portBlock.base,
+          portRange: portBlock.range,
+          fsWarning,
           status: "running",
           startedAt: nowIso,
           startedMs: nowMs,
           lastOutputAt: nowMs,
           lastSnippet: "",
+          recentLines: [],
           errorCounts: new Map(),
           blockerReason: null,
           stallNotified: false,
@@ -1973,8 +2196,17 @@ const server = http.createServer(async (req, res) => {
           const lines = chunk.toString("utf8").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
           if (lines.length) worker.lastSnippet = lines[lines.length - 1].slice(0, 120);
           for (const line of lines) {
+            const norm = line.toLowerCase().replace(/\d+/g, "#").slice(0, 100);
+            if (norm.length >= 3) {
+              worker.recentLines.push(norm);
+              if (worker.recentLines.length > 24) worker.recentLines.shift();
+              const trigram = detect3GramLoop(worker.recentLines);
+              if (trigram) {
+                tripCircuitBreaker(worker, `3-gram action loop (${trigram.count}x): ${trigram.signature}`);
+                break;
+              }
+            }
             if (/(?:error|exception|failed|typeerror|syntaxerror|eaddrinuse|err_)/i.test(line)) {
-              const norm = line.toLowerCase().replace(/\d+/g, "#").slice(0, 100);
               const count = (worker.errorCounts.get(norm) || 0) + 1;
               worker.errorCounts.set(norm, count);
               if (count >= LOOP_ERROR_THRESHOLD) {
@@ -1999,6 +2231,7 @@ const server = http.createServer(async (req, res) => {
         });
 
         proc.on("close", (code) => {
+          releasePortBlock(workerId);
           if (worker.status !== "blocked" && worker.status !== "stopped") {
             worker.status = code === 0 ? "done" : "failed";
           }
@@ -2019,12 +2252,22 @@ const server = http.createServer(async (req, res) => {
         });
 
         proc.on("error", (err) => {
+          releasePortBlock(workerId);
           worker.status = "failed";
           worker.exitCode = -1;
           outStream.end(`\n=== SPAWN ERROR: ${err.message} ===\n`);
         });
 
-        launched.push({ id: workerId, pid: worker.pid, personaName: persona.name, cliRunner: persona.cliRunner });
+        launched.push({
+          id: workerId,
+          pid: worker.pid,
+          personaName: persona.name,
+          cliRunner: persona.cliRunner,
+          portBase: portBlock.base,
+          portRange: portBlock.range,
+          worktreePath: worker.worktreePath,
+          fsWarning,
+        });
       }
 
       logTelemetry("mission_launched", { project, personas: personaIds, count: launched.length });
@@ -2049,6 +2292,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       killProcessTree(w.proc);
+      releasePortBlock(w.id);
       w.status = "stopped";
       w.blockerReason = null;
       updateLiveSession({
@@ -2395,6 +2639,46 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "POST" && url.pathname === "/api/knowledge/distill-preview") {
+      const body = await parseBody(req);
+      if (typeof body.markdown === "string") {
+        sendJson(res, 200, { ok: true, mode: "scan_markdown", result: scanInboundMarkdown(body.markdown) });
+        return;
+      }
+      const result = distillLesson(body);
+      sendJson(res, result.ok ? 200 : 422, result);
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/projects/lint-agents") {
+      const project = String(url.searchParams.get("project") || "").trim();
+      const projects = parseActiveProjects(readText(path.join(BRAIN_ROOT, "active-projects.md")));
+      const projMeta = projects.find((p) => p.project.toLowerCase() === project.toLowerCase());
+      const targetDir = expandHome(String(url.searchParams.get("path") || projMeta?.path || "").trim());
+      if (!targetDir || !fs.existsSync(targetDir)) {
+        sendJson(res, 400, { error: "Valid project or path is required" });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        project: project || path.basename(targetDir),
+        path: targetDir,
+        lint: lintAgentsFile(targetDir),
+        fsWarning: detectFsHazard(targetDir),
+      });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/projects/receipt") {
+      const project = String(url.searchParams.get("project") || "").trim();
+      const projects = parseActiveProjects(readText(path.join(BRAIN_ROOT, "active-projects.md")));
+      const projMeta = projects.find((p) => p.project.toLowerCase() === project.toLowerCase());
+      const targetDir = expandHome(String(url.searchParams.get("path") || projMeta?.path || "").trim());
+      const receipt = evaluateVerificationReceipt(project || path.basename(targetDir), targetDir);
+      sendJson(res, 200, { ok: true, project: project || path.basename(targetDir), receipt });
+      return;
+    }
+
     if (req.method === "POST" && url.pathname === "/api/projects/verify-diff") {
       const body = await parseBody(req);
       const project = String(body.project || "").trim();
@@ -2407,18 +2691,31 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      let statusOut = "";
-      let diffOut = "";
-      try {
-        statusOut = execFileSync("git", ["status", "--short"], { cwd: targetDir, encoding: "utf8", windowsHide: true, timeout: 8000 }).trim();
-        diffOut = execFileSync("git", ["diff"], { cwd: targetDir, encoding: "utf8", windowsHide: true, timeout: 8000 }).trim();
-      } catch (err) {
-        sendJson(res, 400, { error: `Git diff failed: ${err.message}` });
+      const tree = computeGitTreeHash(targetDir);
+      if (!tree) {
+        sendJson(res, 400, { error: "Git diff failed (not a git repo or HEAD missing)" });
         return;
       }
+      const { gitHead, statusOut, diffOut, diffHash } = tree;
+      const projKey = project || path.basename(targetDir);
 
       if (!statusOut && !diffOut) {
-        sendJson(res, 200, { ok: true, verdict: "CLEAN", diffLines: 0, reviewer, output: "Working tree is clean (no uncommitted changes to verify)." });
+        const receipt = saveVerificationReceipt(projKey, targetDir, {
+          verdict: "CLEAN",
+          reviewer,
+          gitHead,
+          diffHash,
+          diffLines: 0,
+          statusFiles: 0,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          verdict: "CLEAN",
+          diffLines: 0,
+          reviewer,
+          receipt,
+          output: "Working tree is clean (no uncommitted changes to verify).",
+        });
         return;
       }
 
@@ -2442,20 +2739,31 @@ const server = http.createServer(async (req, res) => {
       });
 
       const verdict = /VERDICT:\s*FAIL/i.test(output) ? "FAIL" : /VERDICT:\s*PASS/i.test(output) ? "PASS" : "REVIEWED";
+      const diffLines = diffOut ? diffOut.split(/\r?\n/).length : 0;
+      const statusFiles = statusOut ? statusOut.split(/\r?\n/).length : 0;
+      const receipt = saveVerificationReceipt(projKey, targetDir, {
+        verdict,
+        reviewer,
+        gitHead,
+        diffHash,
+        diffLines,
+        statusFiles,
+      });
       logActivity({
         category: "control-plane",
         action: "fresh_diff_verify",
-        project: project || path.basename(targetDir),
+        project: projKey,
         agent: reviewer,
         status: verdict === "FAIL" ? "blocked" : "ok",
-        summary: `Verdict=${verdict} (${diffOut.split(/\r?\n/).length} diff lines)`,
+        summary: `Verdict=${verdict} (${diffLines} diff lines, hash=${diffHash.slice(0, 8)})`,
       });
       sendJson(res, 200, {
         ok: true,
         verdict,
         reviewer,
-        diffLines: diffOut ? diffOut.split(/\r?\n/).length : 0,
-        statusFiles: statusOut ? statusOut.split(/\r?\n/).length : 0,
+        diffLines,
+        statusFiles,
+        receipt,
         output: output.slice(0, 8000),
       });
       return;

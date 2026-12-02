@@ -52,6 +52,9 @@ A zero-dependency Node 24 local & remote control plane (`127.0.0.1:4321`) built 
 - **One-Command Auto-Connect (`hub-mcp/connect.mjs`):** Automatically wires `brain-hub` into Claude Code, OpenCode, Codex, and Cursor without manual JSON edits (`node hub-mcp/connect.mjs --dry-run`).
 - **Remote Streamable HTTP MCP (`/mcp`):** Bearer-authenticated endpoint restricted to **5 safe Control-Plane tools** (zero shell execution) for ChatGPT & Claude Mobile via Cloudflare Tunnel or Tailscale Funnel.
 - **Searchable `knowledge/` Playbooks + Unified `ops/ACTIVITY-LOG.jsonl`:** Curated Browser, Mobile (Android USB ADB / Wi-Fi Wireless Debugging / iOS), and Token-Optimal playbooks indexed in `hub-mcp` SQLite FTS5 with zero prefix-token increase.
+- **Invalidated-on-Edit Verification Receipts & `AGENTS.md` Bloat Linter:** Every `Verify Diff` run stamps a SHA-256 git-tree receipt (`PASS` automatically flips to `STALE` if any file is edited afterward). Built-in linter warns when `AGENTS.md`/`CLAUDE.md` exceeds 150 lines or contains auto-generated directory trees.
+- **Worktree Isolation, 10-Port Blocks & 3-Gram Loop Circuit Breaker:** Parallel workers launch in `.mizan-worktrees/<id>` with deterministic 10-port blocks (`MIZAN_PORT=4400, 4410...`), exFAT/WSL `/mnt/c` I/O guards, and a Circuit Breaker that kills workers on repeated errors, 3-gram action loops, or runtime cap.
+- **Fail-Closed Federated Privacy Distiller (`ops/distill-lesson.mjs`):** Zero-dependency 7-stage deterministic sanitizer (hard 16 KB cap, zero `--force` bypass flags, compiled secret regexes + Shannon entropy scanner, OS/WSL path & username stripping, prompt-injection & Base64/shell-pipe rejection) with built-in Node 24 **Ed25519 signing/verification** (`--preview`, `--sign`, `--verify`, `--scan-md`).
 
 <div align="center">
   <img src="docs/assets/mizan-action-center.gif" alt="Mizan Action Center Live Walkthrough" width="100%" />
