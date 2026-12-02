@@ -690,7 +690,10 @@ async function testPerProjectBoardAndArena() {
       assert.equal(wtLaunch.json.launched.length, 1);
       assert.ok(fs.existsSync(path.join(tmpRepo, ".mizan-worktrees", wtLaunch.json.launched[0].id)), "Expected isolated git worktree directory");
     } finally {
-      fs.rmSync(tmpRepo, { recursive: true, force: true });
+      await new Promise((r) => setTimeout(r, 250));
+      try {
+        fs.rmSync(tmpRepo, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 });
+      } catch {}
     }
   } finally {
     proc.kill();
