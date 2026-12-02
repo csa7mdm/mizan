@@ -630,6 +630,68 @@ async function testPerProjectBoardAndArena() {
       headers: { Authorization: `Bearer ${token}` },
     });
     assert.ok(allAct.json.items.length >= 2, "Expected both manual and automatic activity log entries");
+
+    // 7. Knowledge Base Search API
+    fs.mkdirSync(path.join(tmpBrain, "knowledge"), { recursive: true });
+    fs.writeFileSync(path.join(tmpBrain, "knowledge", "MOBILE.md"), "# Mobile\n- Use adb reverse tcp:4321 for USB testing.\n", "utf8");
+    const kbRes = await rawHttpRequest({
+      port,
+      method: "GET",
+      reqPath: "/api/knowledge/search?q=adb+reverse",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(kbRes.status, 200);
+    assert.ok(kbRes.json.hits.length >= 1, "Expected knowledge search hit");
+
+    // 8. Fresh Diff Verifier + Git Worktree Isolation on an isolated temp git repo
+    const tmpRepo = makeTmpDir("brain-git-verify-");
+    try {
+      spawnSync("git", ["init"], { cwd: tmpRepo, windowsHide: true });
+      spawnSync("git", ["config", "user.email", "test@example.com"], { cwd: tmpRepo, windowsHide: true });
+      spawnSync("git", ["config", "user.name", "Test"], { cwd: tmpRepo, windowsHide: true });
+      fs.writeFileSync(path.join(tmpRepo, "app.txt"), "hello\n", "utf8");
+      spawnSync("git", ["add", "."], { cwd: tmpRepo, windowsHide: true });
+      spawnSync("git", ["commit", "-m", "init"], { cwd: tmpRepo, windowsHide: true });
+
+      const cleanVerify = await rawHttpRequest({
+        port,
+        method: "POST",
+        reqPath: "/api/projects/verify-diff",
+        headers,
+        body: { project: "TempRepo", path: tmpRepo, reviewer: "mock-echo" },
+      });
+      assert.equal(cleanVerify.status, 200);
+      assert.equal(cleanVerify.json.verdict, "CLEAN");
+
+      fs.writeFileSync(path.join(tmpRepo, "app.txt"), "hello world\n", "utf8");
+      const dirtyVerify = await rawHttpRequest({
+        port,
+        method: "POST",
+        reqPath: "/api/projects/verify-diff",
+        headers,
+        body: { project: "TempRepo", path: tmpRepo, reviewer: "mock-echo" },
+      });
+      assert.equal(dirtyVerify.status, 200);
+      assert.ok(dirtyVerify.json.output.includes("MOCK_REPLY:"), "Expected independent verifier output");
+
+      // Worktree isolation launch
+      fs.writeFileSync(
+        path.join(opsDir, "PERSONAS.json"),
+        JSON.stringify({ personas: [{ id: "tester", name: "Tester", preferredAgent: "opencode", cliRunner: "mock-echo", promptPrefix: "Test" }] }, null, 2)
+      );
+      const wtLaunch = await rawHttpRequest({
+        port,
+        method: "POST",
+        reqPath: "/api/missions/launch",
+        headers,
+        body: { project: "TempRepo", projectPath: tmpRepo, goal: "Check worktree", personaIds: ["tester"], useWorktree: true },
+      });
+      assert.equal(wtLaunch.status, 200);
+      assert.equal(wtLaunch.json.launched.length, 1);
+      assert.ok(fs.existsSync(path.join(tmpRepo, ".mizan-worktrees", wtLaunch.json.launched[0].id)), "Expected isolated git worktree directory");
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
   } finally {
     proc.kill();
     await new Promise((r) => setTimeout(r, 150));

@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 function expandHome(p) {
@@ -134,7 +134,9 @@ const MISSION_LOGS_DIR = path.join(OPS_DIR, ".mission-logs");
 const BOARDS_DIR = path.join(OPS_DIR, "boards");
 const ARENA_HISTORY_PATH = path.join(OPS_DIR, "ARENA-HISTORY.json");
 const STALL_THRESHOLD_MS = Math.max(200, Number(process.env.BRAIN_AC_STALL_MS || 4 * 60 * 1000));
-const ACTIVE_WORKERS = new Map(); // workerId -> { id, pid, personaId, personaName, cliRunner, project, status, startedAt, lastOutputAt, lastSnippet, blockerReason, stallNotified, exitCode, logFile, proc }
+const MAX_WORKER_RUNTIME_MS = Math.max(500, Number(process.env.BRAIN_AC_MAX_RUNTIME_MS || 15 * 60 * 1000));
+const LOOP_ERROR_THRESHOLD = Math.max(2, Number(process.env.BRAIN_AC_LOOP_THRESHOLD || 3));
+const ACTIVE_WORKERS = new Map(); // workerId -> { id, pid, personaId, personaName, cliRunner, project, worktreePath, branch, status, startedAt, startedMs, lastOutputAt, lastSnippet, errorCounts, blockerReason, stallNotified, exitCode, logFile, proc }
 const ARENA_RUNS = new Map(); // runId -> { id, prompt, project, createdAt, models: { [id]: { status, text, latencyMs, startedAt, error } }, clients: Set<res> }
 const NOTIFIED_STALLS = new Set();
 const DISMISSED_DISCOVERED = new Map(); // id -> mtimeMs
@@ -459,6 +461,108 @@ function sendOptionalPushAlert(title, body) {
   } catch {}
 }
 
+function tripCircuitBreaker(worker, reason) {
+  if (!worker || worker.status === "blocked" || worker.status === "stopped") return;
+  killProcessTree(worker.proc);
+  worker.status = "blocked";
+  worker.blockerReason = `Circuit Breaker tripped: ${reason}`;
+  try {
+    fs.appendFileSync(worker.logFile, `\n=== CIRCUIT BREAKER TRIPPED: ${reason} ===\n`, "utf8");
+  } catch {}
+  updateLiveSession({
+    id: worker.id,
+    project: worker.project,
+    agentId: worker.cliRunner,
+    role: `${worker.personaName} (PID ${worker.pid})`,
+    status: "blocked",
+    currentTask: worker.blockerReason.slice(0, 120),
+    blockerReason: worker.blockerReason,
+    branch: worker.branch || "mission",
+    updatedAt: new Date().toISOString(),
+  });
+  logActivity({
+    category: "worker",
+    action: "circuit_breaker_tripped",
+    project: worker.project,
+    agent: worker.cliRunner,
+    status: "blocked",
+    summary: worker.blockerReason,
+  });
+  sendOptionalPushAlert(`Brain v2 Circuit Breaker: ${worker.project}`, `[${worker.personaName}] ${reason}`);
+}
+
+function createIsolatedWorktree(projectPath, workerId) {
+  try {
+    if (!fs.existsSync(path.join(projectPath, ".git"))) return null;
+    const wtRoot = path.join(projectPath, ".mizan-worktrees");
+    fs.mkdirSync(wtRoot, { recursive: true });
+    const wtPath = path.join(wtRoot, workerId);
+    const branch = `mizan/${workerId.toLowerCase()}`;
+    const res = execFileSync("git", ["worktree", "add", "-b", branch, wtPath, "HEAD"], {
+      cwd: projectPath,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 15000,
+    });
+    // Per-path safe.directory on Windows exFAT drives
+    if (process.platform === "win32") {
+      try {
+        execFileSync("git", ["config", "--global", "--add", "safe.directory", wtPath.replace(/\\/g, "/")], {
+          windowsHide: true,
+          timeout: 5000,
+        });
+      } catch {}
+    }
+    void res;
+    return { worktreePath: wtPath, branch };
+  } catch {
+    return null;
+  }
+}
+
+function searchKnowledgeLocal(query, limit = 8) {
+  const terms = String(query || "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}_-]+/gu, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const cap = Math.max(1, Math.min(25, Number(limit) || 8));
+  const sources = [];
+  const kbDir = path.join(BRAIN_ROOT, "knowledge");
+  if (fs.existsSync(kbDir)) {
+    for (const f of fs.readdirSync(kbDir).filter((x) => x.toLowerCase().endsWith(".md")).sort()) {
+      sources.push({ src: `kb:${f.replace(/\.md$/i, "").toLowerCase()}`, file: path.join(kbDir, f) });
+    }
+  }
+  sources.push({ src: "lessons", file: path.join(BRAIN_ROOT, "LESSONS.md") });
+
+  const hits = [];
+  for (const s of sources) {
+    let section = "General";
+    for (const line of readText(s.file).split(/\r?\n/)) {
+      const t = line.trim();
+      if (t.startsWith("#")) {
+        section = t.replace(/^#+\s*/, "");
+        continue;
+      }
+      if (!t.startsWith("- ")) continue;
+      const body = t.slice(2).trim();
+      const hay = `${s.src} ${section} ${body}`.toLowerCase();
+      let score = 0;
+      if (!terms.length) score = 1;
+      else {
+        for (const term of terms) {
+          if (hay.includes(term)) score += 1;
+        }
+      }
+      if (score > 0) hits.push({ source: s.src, section, body, score });
+    }
+  }
+  hits.sort((a, b) => b.score - a.score);
+  return hits.slice(0, cap);
+}
+
 function runStallWatchdog() {
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
@@ -467,6 +571,10 @@ function runStallWatchdog() {
   let dirty = false;
 
   for (const w of ACTIVE_WORKERS.values()) {
+    if (w.status === "running" && w.startedMs && now - w.startedMs >= MAX_WORKER_RUNTIME_MS) {
+      tripCircuitBreaker(w, `Max runtime cap exceeded (${Math.round((now - w.startedMs) / 1000)}s)`);
+      continue;
+    }
     if (w.status === "running" && now - (w.lastOutputAt || now) >= STALL_THRESHOLD_MS) {
       const silentSec = Math.round((now - (w.lastOutputAt || now)) / 1000);
       w.status = "stalled";
@@ -1814,23 +1922,27 @@ const server = http.createServer(async (req, res) => {
       fs.mkdirSync(MISSION_LOGS_DIR, { recursive: true });
 
       const launched = [];
+      const useWorktree = Boolean(body.useWorktree);
       for (const pid of personaIds) {
         const persona = pMap[pid];
         if (!persona) continue;
         const workerId = `W-${Date.now().toString(36).toUpperCase()}-${pid.slice(0, 4).toUpperCase()}`;
+        const wtInfo = useWorktree ? createIsolatedWorktree(projectPath, workerId) : null;
+        const runCwd = wtInfo ? wtInfo.worktreePath : projectPath;
         const fullPrompt = `${persona.promptPrefix}\n\nProject: ${project}\nMission Goal: ${goal}\nRules: Stay strictly within scope. Report concrete output concisely.`;
-        const spec = buildCliCommand(persona.cliRunner, fullPrompt, projectPath);
+        const spec = buildCliCommand(persona.cliRunner, fullPrompt, runCwd);
         if (!spec) continue;
 
         const logFile = path.join(MISSION_LOGS_DIR, `${workerId}.log`);
-        fs.writeFileSync(logFile, `=== ${workerId} | ${persona.name} (${persona.cliRunner}) ===\nProject: ${project} (${projectPath})\nGoal: ${goal}\n\n`, "utf8");
+        fs.writeFileSync(logFile, `=== ${workerId} | ${persona.name} (${persona.cliRunner}) ===\nProject: ${project} (${runCwd})\n${wtInfo ? `Worktree Branch: ${wtInfo.branch}\n` : ""}Goal: ${goal}\n\n`, "utf8");
         const outStream = fs.createWriteStream(logFile, { flags: "a" });
 
         const proc = spawn(spec.cmd, spec.args, { cwd: spec.cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
         proc.stdout.pipe(outStream);
         proc.stderr.pipe(outStream);
 
-        const nowIso = new Date().toISOString();
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
         const worker = {
           id: workerId,
           pid: proc.pid || 0,
@@ -1838,10 +1950,14 @@ const server = http.createServer(async (req, res) => {
           personaName: persona.name,
           cliRunner: persona.cliRunner,
           project,
+          worktreePath: wtInfo ? wtInfo.worktreePath : null,
+          branch: wtInfo ? wtInfo.branch : "mission",
           status: "running",
           startedAt: nowIso,
-          lastOutputAt: Date.now(),
+          startedMs: nowMs,
+          lastOutputAt: nowMs,
           lastSnippet: "",
+          errorCounts: new Map(),
           blockerReason: null,
           stallNotified: false,
           exitCode: null,
@@ -1856,6 +1972,17 @@ const server = http.createServer(async (req, res) => {
           }
           const lines = chunk.toString("utf8").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
           if (lines.length) worker.lastSnippet = lines[lines.length - 1].slice(0, 120);
+          for (const line of lines) {
+            if (/(?:error|exception|failed|typeerror|syntaxerror|eaddrinuse|err_)/i.test(line)) {
+              const norm = line.toLowerCase().replace(/\d+/g, "#").slice(0, 100);
+              const count = (worker.errorCounts.get(norm) || 0) + 1;
+              worker.errorCounts.set(norm, count);
+              if (count >= LOOP_ERROR_THRESHOLD) {
+                tripCircuitBreaker(worker, `Repeated error loop (${count}x): ${line.slice(0, 100)}`);
+                break;
+              }
+            }
+          }
         };
         proc.stdout.on("data", recordActivity);
         proc.stderr.on("data", recordActivity);
@@ -1867,24 +1994,28 @@ const server = http.createServer(async (req, res) => {
           role: `${persona.name} (PID ${worker.pid})`,
           status: "running",
           currentTask: goal.slice(0, 120),
-          branch: "mission",
+          branch: worker.branch,
           updatedAt: nowIso,
         });
 
         proc.on("close", (code) => {
-          worker.status = code === 0 ? "done" : "failed";
+          if (worker.status !== "blocked" && worker.status !== "stopped") {
+            worker.status = code === 0 ? "done" : "failed";
+          }
           worker.exitCode = code;
           outStream.end(`\n=== EXITED code=${code} at ${new Date().toISOString()} ===\n`);
-          updateLiveSession({
-            id: workerId,
-            project,
-            agentId: persona.preferredAgent,
-            role: `${persona.name} (PID ${worker.pid})`,
-            status: code === 0 ? "idle" : "paused",
-            currentTask: `[exit=${code}] ${goal.slice(0, 100)}`,
-            branch: "mission",
-            updatedAt: new Date().toISOString(),
-          });
+          if (worker.status !== "blocked" && worker.status !== "stopped") {
+            updateLiveSession({
+              id: workerId,
+              project,
+              agentId: persona.preferredAgent,
+              role: `${persona.name} (PID ${worker.pid})`,
+              status: code === 0 ? "idle" : "paused",
+              currentTask: `[exit=${code}] ${goal.slice(0, 100)}`,
+              branch: worker.branch,
+              updatedAt: new Date().toISOString(),
+            });
+          }
         });
 
         proc.on("error", (err) => {
@@ -2254,6 +2385,79 @@ const server = http.createServer(async (req, res) => {
       DISMISSED_DISCOVERED.set(id, Date.now());
       discoveryCache.ts = 0;
       sendJson(res, 200, { ok: true, id });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/knowledge/search") {
+      const q = String(url.searchParams.get("q") || "").trim();
+      const limit = Number(url.searchParams.get("limit") || 10);
+      sendJson(res, 200, { ok: true, query: q, hits: searchKnowledgeLocal(q, limit) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/projects/verify-diff") {
+      const body = await parseBody(req);
+      const project = String(body.project || "").trim();
+      const reviewer = String(body.reviewer || (process.env.BRAIN_AC_TEST_MOCK_ARENA === "1" ? "mock-echo" : "opencode")).trim();
+      const projects = parseActiveProjects(readText(path.join(BRAIN_ROOT, "active-projects.md")));
+      const projMeta = projects.find((p) => p.project.toLowerCase() === project.toLowerCase());
+      const targetDir = expandHome(String(body.path || projMeta?.path || "").trim());
+      if (!targetDir || !fs.existsSync(targetDir)) {
+        sendJson(res, 400, { error: "Valid project path is required" });
+        return;
+      }
+
+      let statusOut = "";
+      let diffOut = "";
+      try {
+        statusOut = execFileSync("git", ["status", "--short"], { cwd: targetDir, encoding: "utf8", windowsHide: true, timeout: 8000 }).trim();
+        diffOut = execFileSync("git", ["diff"], { cwd: targetDir, encoding: "utf8", windowsHide: true, timeout: 8000 }).trim();
+      } catch (err) {
+        sendJson(res, 400, { error: `Git diff failed: ${err.message}` });
+        return;
+      }
+
+      if (!statusOut && !diffOut) {
+        sendJson(res, 200, { ok: true, verdict: "CLEAN", diffLines: 0, reviewer, output: "Working tree is clean (no uncommitted changes to verify)." });
+        return;
+      }
+
+      const clippedDiff = diffOut.length > 14000 ? diffOut.slice(0, 14000) + "\n...(truncated)..." : diffOut;
+      const reviewPrompt =
+        `You are an independent read-only code verifier (Builder/Verifier split). Do NOT edit files.\n` +
+        `Inspect ONLY this git status & diff for regressions, security bugs, or scope creep.\n` +
+        `Start your response with either "VERDICT: PASS" or "VERDICT: FAIL", followed by max 5 concise bullets.\n\n` +
+        `=== git status ===\n${statusOut}\n\n=== git diff ===\n${clippedDiff}`;
+      const spec = buildCliCommand(reviewer, reviewPrompt, targetDir);
+      if (!spec) {
+        sendJson(res, 400, { error: `Unknown verifier runner: ${reviewer}` });
+        return;
+      }
+
+      const output = await new Promise((resolve) => {
+        execFile(spec.cmd, spec.args, { cwd: spec.cwd, timeout: 90000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+          const combined = [stdout, stderr].filter(Boolean).join("\n").trim();
+          resolve(combined || (err ? err.message : "(no verifier output)"));
+        });
+      });
+
+      const verdict = /VERDICT:\s*FAIL/i.test(output) ? "FAIL" : /VERDICT:\s*PASS/i.test(output) ? "PASS" : "REVIEWED";
+      logActivity({
+        category: "control-plane",
+        action: "fresh_diff_verify",
+        project: project || path.basename(targetDir),
+        agent: reviewer,
+        status: verdict === "FAIL" ? "blocked" : "ok",
+        summary: `Verdict=${verdict} (${diffOut.split(/\r?\n/).length} diff lines)`,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        verdict,
+        reviewer,
+        diffLines: diffOut ? diffOut.split(/\r?\n/).length : 0,
+        statusFiles: statusOut ? statusOut.split(/\r?\n/).length : 0,
+        output: output.slice(0, 8000),
+      });
       return;
     }
 

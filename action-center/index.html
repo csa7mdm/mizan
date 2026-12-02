@@ -287,6 +287,9 @@
         <textarea id="mGoal" rows="3" placeholder="Describe the bounded task..."></textarea>
         <label style="font-size:12px;color:var(--muted)">Select 1-3 Personas</label>
         <div id="mPersonas" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+        <label style="font-size:12px;color:#7dd3fc;display:flex;align-items:center;gap:6px;margin-top:4px">
+          <input id="mUseWorktree" type="checkbox" checked /> Isolate each worker in its own Git Worktree (prevents file conflicts)
+        </label>
       </div>
       <div class="modal-actions">
         <button onclick="closeModal('missionModal')">Cancel</button>
@@ -326,6 +329,10 @@
     let SELECTED_AGENT_ID = null;
     let LAST_LOG_TEXT = "";
     let CLI_CONSOLE_TEXT = "";
+    let VERIFY_DIFF_RESULT = null;
+    let ACTIVITY_FILTER = "";
+    let KB_QUERY = "";
+    let KB_HITS = [];
 
     const I18N = {
       en: {
@@ -823,14 +830,37 @@
       wrap.innerHTML = (STATE?.personas?.personas || []).map((p) => `<label class="model-pill"><input type="checkbox" value="${esc(p.id)}" /> ${esc(p.name)} (${esc(p.cliRunner)})</label>`).join("");
       document.getElementById("missionModal").classList.add("open");
     }
+    async function verifyProjectDiff(project) {
+      VERIFY_DIFF_RESULT = { project, loading: true };
+      render();
+      try {
+        const res = await api("/api/projects/verify-diff", {
+          method: "POST",
+          body: JSON.stringify({ project }),
+        });
+        VERIFY_DIFF_RESULT = { project, ...res };
+      } catch (err) {
+        VERIFY_DIFF_RESULT = { project, verdict: "ERROR", output: err.message };
+      }
+      render();
+    }
+
+    async function searchKnowledgeUi() {
+      KB_QUERY = (document.getElementById("kbSearchInput")?.value || "").trim();
+      const res = await api(`/api/knowledge/search?q=${encodeURIComponent(KB_QUERY)}&limit=8`);
+      KB_HITS = res.hits || [];
+      render();
+    }
+
     async function submitMission() {
       const sel = document.getElementById("mProject");
       const project = sel.value;
       const projectPath = sel.selectedOptions[0]?.dataset?.path || "";
       const goal = document.getElementById("mGoal").value.trim();
       const personaIds = Array.from(document.querySelectorAll("#mPersonas input:checked")).map((i) => i.value);
+      const useWorktree = Boolean(document.getElementById("mUseWorktree")?.checked);
       if (!goal || !personaIds.length) return;
-      const res = await api("/api/missions/launch", { method: "POST", body: JSON.stringify({ project, projectPath, goal, personaIds }) });
+      const res = await api("/api/missions/launch", { method: "POST", body: JSON.stringify({ project, projectPath, goal, personaIds, useWorktree }) });
       closeModal("missionModal");
       SELECTED_PROJECT = project;
       if (res.launched?.[0]?.id) SELECTED_AGENT_ID = res.launched[0].id;
@@ -948,11 +978,25 @@
                       <span class="badge ${proj.handoff?.exists ? "b-green" : "b-muted"}">${proj.handoff?.exists ? `HANDOFF ${proj.handoff.ageHours}h` : "No HANDOFF"}</span>
                     </div>
                   </div>
-                  <div style="display:flex;gap:7px">
+                  <div style="display:flex;gap:7px;flex-wrap:wrap">
+                    <button class="primary" onclick="verifyProjectDiff(${JSON.stringify(proj.project).replace(/"/g, '&quot;')})">${LANG === "ar" ? "فحص التعديلات (Diff)" : "Verify Diff"}</button>
                     <button onclick="SHOW_COMPLETED=!SHOW_COMPLETED;render()">${esc(SHOW_COMPLETED ? t("hideCompleted") : t("showCompleted", completedCount))}</button>
                     <button class="gold" onclick="openMissionModal()">${esc(t("launchOnProject"))}</button>
                   </div>
                 </div>
+
+                ${VERIFY_DIFF_RESULT && VERIFY_DIFF_RESULT.project === proj.project ? `
+                  <div class="phase-box" style="border-color:rgba(56,189,248,.45)">
+                    <div class="phase-head">
+                      <span>${LANG === "ar" ? "مراجعة التعديلات (مراجع محايد)" : "Fresh Diff Verifier"} ${VERIFY_DIFF_RESULT.reviewer ? `(${esc(VERIFY_DIFF_RESULT.reviewer)})` : ""}</span>
+                      <div style="display:flex;gap:6px;align-items:center">
+                        ${VERIFY_DIFF_RESULT.loading ? `<span class="badge b-blue">VERIFYING...</span>` : badge(VERIFY_DIFF_RESULT.verdict === "FAIL" ? "blocked" : "done")}
+                        <button onclick="VERIFY_DIFF_RESULT=null;render()">&times;</button>
+                      </div>
+                    </div>
+                    <div class="log-box" dir="auto">${VERIFY_DIFF_RESULT.loading ? "Running independent diff review..." : renderBidiLogHtml(VERIFY_DIFF_RESULT.output || "")}</div>
+                  </div>
+                ` : ""}
 
                 <div class="board-add-row">
                   <input id="newTaskInput" dir="auto" type="text" placeholder="${esc(t("addTaskPlaceholder", proj.project))}" onkeydown="if(event.key==='Enter')addProjectTask()" />
@@ -1140,6 +1184,49 @@
               </div>
             </div>
             <div class="log-box">${esc(CLI_CONSOLE_TEXT || "Click Verify, Doctor, or Audit to run allowlisted diagnostics.")}</div>
+          </div>
+        </div>
+
+        <div class="two-col" style="margin-top:14px">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+              <strong style="font-size:13.5px">${LANG === "ar" ? "سجل التفاعلات الموحّد (Activity Log)" : "Unified Activity Log"}</strong>
+              <select onchange="ACTIVITY_FILTER=this.value;render()">
+                <option value="" ${!ACTIVITY_FILTER ? "selected" : ""}>All Categories</option>
+                ${["control-plane", "worker", "arena", "decision", "browser", "mobile-android", "mobile-ios"].map((c) => `<option value="${c}" ${ACTIVITY_FILTER === c ? "selected" : ""}>${c}</option>`).join("")}
+              </select>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto">
+              ${(state.recentActivity || []).filter((a) => !ACTIVITY_FILTER || a.category === ACTIVITY_FILTER).map((a) => `
+                <div class="task-row">
+                  <div dir="auto">
+                    <span class="badge b-muted">${esc(a.category)}</span>
+                    <strong>${esc(a.action)}</strong> <span style="color:var(--muted)">(${esc(a.project)})</span>
+                    <div class="task-owner"><bdi dir="auto">${esc(a.summary || a.lesson || "")}</bdi></div>
+                  </div>
+                  <span style="font-size:10.5px;color:var(--muted)">${esc((a.ts || "").slice(11, 19))}</span>
+                </div>
+              `).join("") || `<div style="font-size:12px;color:var(--muted)">No activity recorded yet.</div>`}
+            </div>
+          </div>
+
+          <div class="card">
+            <strong style="font-size:13.5px">${LANG === "ar" ? "بحث قاعدة المعرفة (Browser / Mobile / Tokens)" : "Knowledge Base Search (Playbooks + Lessons)"}</strong>
+            <div style="display:flex;gap:6px;margin:8px 0">
+              <input id="kbSearchInput" dir="auto" style="flex:1" value="${esc(KB_QUERY)}" placeholder="${LANG === "ar" ? "ابحث مثلاً: adb wireless أو browser أو ios..." : "Search e.g. adb wireless, browser, ios, token..."}" onkeydown="if(event.key==='Enter')searchKnowledgeUi()" />
+              <button class="primary" onclick="searchKnowledgeUi()">${LANG === "ar" ? "بحث" : "Search"}</button>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px;max-height:210px;overflow-y:auto">
+              ${KB_HITS.length ? KB_HITS.map((h) => `
+                <div class="task-row">
+                  <div dir="auto">
+                    <span class="badge b-blue">${esc(h.source)}</span>
+                    <span style="font-size:11px;color:var(--muted)">${esc(h.section)}</span>
+                    <div style="font-size:12px;margin-top:2px"><bdi dir="auto">${esc(h.body)}</bdi></div>
+                  </div>
+                </div>
+              `).join("") : `<div style="font-size:12px;color:var(--muted)">${LANG === "ar" ? "اكتب كلمة بحث واضغط Enter للبحث في أدلة Browser و Mobile و Lessons." : "Type keywords and press Enter to search playbooks and lessons."}</div>`}
+            </div>
           </div>
         </div>
       `;
