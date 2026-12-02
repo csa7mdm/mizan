@@ -517,6 +517,24 @@ function runStallWatchdog() {
   }
 }
 
+function extractQuickActions(text, status) {
+  if (status !== "waiting_input" && status !== "blocked" && status !== "stalled") return [];
+  const raw = String(text || "");
+  const extracted = [];
+  // Extract inline or multiline numbered/lettered choices (e.g. "1. Option A", "2) Option B")
+  const choiceMatches = raw.matchAll(/(?:^|\n|\s)(?:[1-4][.)]|[A-D][.)])\s+([^\n.;!?]{3,64})/g);
+  for (const m of choiceMatches) {
+    const label = m[1].trim().replace(/\*\*|`/g, "");
+    if (label && !extracted.includes(label)) extracted.push(label);
+    if (extracted.length >= 4) break;
+  }
+  if (extracted.length >= 2) return extracted;
+  if (/permission|tool_use|approv|bash|command/i.test(raw)) {
+    return ["Approve & Proceed", "Skip this step", "Pause"];
+  }
+  return ["Proceed", "Submit", "Yes, continue", "Pause"];
+}
+
 function computeNeedsAttention(liveSessions, decisions, workers) {
   const alerts = [];
   const seen = new Set();
@@ -525,6 +543,7 @@ function computeNeedsAttention(liveSessions, decisions, workers) {
   for (const s of liveSessions?.sessions || []) {
     if (!ALERT_STATUSES.has(s.status)) continue;
     seen.add(s.id);
+    const reason = s.blockerReason || s.currentTask || s.status;
     alerts.push({
       id: s.id,
       kind: "session",
@@ -533,7 +552,8 @@ function computeNeedsAttention(liveSessions, decisions, workers) {
       project: s.project || "Workspace",
       agentId: s.agentId || "agent",
       title: s.role || s.agentId || s.id,
-      reason: s.blockerReason || s.currentTask || s.status,
+      reason,
+      quickActions: Array.isArray(s.quickActions) && s.quickActions.length ? s.quickActions : extractQuickActions(reason, s.status),
       updatedAt: s.updatedAt || "",
       hasWorkerLog: ACTIVE_WORKERS.has(s.id),
     });
@@ -1963,11 +1983,26 @@ const server = http.createServer(async (req, res) => {
       if (w && w.proc && w.proc.stdin && !w.proc.stdin.destroyed && w.status !== "done" && w.status !== "stopped") {
         w.proc.stdin.write(text + "\n");
         w.lastOutputAt = Date.now();
+        w.blockerReason = null;
+        if (w.status === "stalled") w.status = "running";
         fs.appendFileSync(w.logFile, `\n>>> [FOUNDER INPUT] ${text}\n`, "utf8");
         sendJson(res, 200, { ok: true, id, delivery: "stdin" });
         return;
       }
       const dir = cpSendDirective({ actionType: "REDIRECT", targetId: id, project, message: text });
+      // Clear active waiting_input/stalled alert once founder responds
+      DISMISSED_DISCOVERED.set(id, Date.now());
+      discoveryCache.ts = 0;
+      const sessPath = path.join(OPS_DIR, "LIVE-SESSIONS.json");
+      const sessData = readJson(sessPath, { sessions: [] });
+      const sItem = (sessData.sessions || []).find((x) => x.id === id);
+      if (sItem) {
+        sItem.status = "running";
+        sItem.blockerReason = null;
+        sItem.updatedAt = new Date().toISOString();
+        sessData.updatedAt = sItem.updatedAt;
+        writeJson(sessPath, sessData);
+      }
       sendJson(res, 200, { ok: true, id, delivery: "directive", entry: dir.entry });
       return;
     }

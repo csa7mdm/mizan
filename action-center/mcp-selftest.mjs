@@ -721,8 +721,8 @@ async function testAutoDiscovery() {
     const safyNode = stateRes.json.hierarchy.find((h) => h.project === "Safy Platform");
     assert.equal(safyNode.sessions.length, 2, "Expected both Antigravity and Claude Code sessions auto-discovered under Safy Platform");
     assert.equal(stateRes.json.needsAttention.length, 2, "Expected both waiting_input sessions in needsAttention");
-    assert.ok(stateRes.json.needsAttention.some((a) => a.id === "AGY-abcd1234" && a.status === "waiting_input"));
-    assert.ok(stateRes.json.needsAttention.some((a) => a.id === "CC-cc998877" && a.status === "waiting_input"));
+    assert.ok(stateRes.json.needsAttention.some((a) => a.id === "AGY-abcd1234" && a.status === "waiting_input" && Array.isArray(a.quickActions) && a.quickActions.includes("Proceed")));
+    assert.ok(stateRes.json.needsAttention.some((a) => a.id === "CC-cc998877" && a.status === "waiting_input" && Array.isArray(a.quickActions) && a.quickActions.includes("Approve & Proceed")));
   } finally {
     proc.kill();
     await new Promise((r) => setTimeout(r, 150));

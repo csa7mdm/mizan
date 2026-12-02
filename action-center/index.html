@@ -626,6 +626,30 @@
       await refreshSelectedLog();
     }
 
+    function localizeQuickAction(label) {
+      if (LANG !== "ar") return label;
+      const map = {
+        "Proceed": "كمّل (Proceed)",
+        "Submit": "اعتماد / إرسال (Submit)",
+        "Yes, continue": "أيوه، كمّل",
+        "Approve & Proceed": "موافق، نفّذ (Approve)",
+        "Skip this step": "تخطّي الخطوة دي",
+        "Pause": "وقف مؤقت",
+      };
+      return map[label] || label;
+    }
+
+    async function sendQuickReply(id, project, text) {
+      if (!id || !text) return;
+      if (text === "Pause") {
+        await api("/api/missions/pause", { method: "POST", body: JSON.stringify({ id, project }) });
+      } else {
+        await api("/api/missions/input", { method: "POST", body: JSON.stringify({ id, project, text }) });
+      }
+      await refreshState();
+      await refreshSelectedLog();
+    }
+
     async function sendAgentInput() {
       const inp = document.getElementById("agentInputBox");
       const text = (inp?.value || "").trim();
@@ -971,6 +995,18 @@
                 </div>
                 ${DRAWER_OPEN ? `
                   <div id="liveLogScreen" class="log-screen">${renderBidiLogHtml(LAST_LOG_TEXT || t("selectAgentHint"))}</div>
+                  ${(() => {
+                    const selAlert = (state.needsAttention || []).find((a) => a.id === SELECTED_AGENT_ID);
+                    const qas = selAlert?.quickActions?.length
+                      ? selAlert.quickActions
+                      : (SELECTED_AGENT_ID ? ["Proceed", "Submit", "Pause"] : []);
+                    return qas.length ? `
+                      <div style="display:flex;flex-wrap:wrap;gap:6px;padding:7px 12px;background:rgba(15,23,38,.9);border-top:1px solid var(--border);align-items:center">
+                        <span style="font-size:11px;color:var(--muted)">${LANG === "ar" ? "رد سريع:" : "Quick Reply:"}</span>
+                        ${qas.map((qa) => `<button class="primary" onclick="sendQuickReply('${esc(SELECTED_AGENT_ID)}',${JSON.stringify(proj.project).replace(/"/g, '&quot;')},${JSON.stringify(qa).replace(/"/g, '&quot;')})"><bdi dir="auto">${esc(localizeQuickAction(qa))}</bdi></button>`).join("")}
+                      </div>
+                    ` : "";
+                  })()}
                   <div class="intervene-bar">
                     <button onclick="workerControl('pause')" ${!SELECTED_AGENT_ID ? "disabled" : ""}>${esc(t("pause"))}</button>
                     <button class="primary" onclick="workerControl('resume')" ${!SELECTED_AGENT_ID ? "disabled" : ""}>${esc(t("resume"))}</button>
@@ -1128,14 +1164,21 @@
              </div>
              <div class="attention-list">
                ${alerts.map((a) => `
-                 <div class="attention-item">
-                   <div dir="auto">${badge(a.status)} <strong><bdi dir="auto">${esc(a.project)}</bdi></strong> &middot; <bdi dir="auto">${esc(a.title)}</bdi> <span style="color:#cbd5e1">— <bdi dir="auto">${esc(a.reason)}</bdi></span></div>
-                   <div style="display:flex;gap:6px;flex-shrink:0">
-                     ${a.kind === "decision"
-                       ? `<button class="primary" onclick="setMode('ops')">${esc(t("review"))}</button>`
-                       : `<button class="primary" onclick="SELECTED_PROJECT=${JSON.stringify(a.project).replace(/"/g, '&quot;')};SELECTED_AGENT_ID='${esc(a.id)}';DRAWER_OPEN=true;setMode('operate');refreshSelectedLog()">${esc(t("inspect"))}</button>
-                          <button onclick="clearBlocker('${esc(a.id)}')">${esc(t("dismiss"))}</button>`}
+                 <div class="attention-item" style="flex-direction:column;align-items:stretch;gap:7px">
+                   <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+                     <div dir="auto">${badge(a.status)} <strong><bdi dir="auto">${esc(a.project)}</bdi></strong> &middot; <bdi dir="auto">${esc(a.title)}</bdi> <span style="color:#cbd5e1">— <bdi dir="auto">${esc(a.reason)}</bdi></span></div>
+                     <div style="display:flex;gap:6px;flex-shrink:0">
+                       ${a.kind === "decision"
+                         ? `<button class="primary" onclick="setMode('ops')">${esc(t("review"))}</button>`
+                         : `<button onclick="SELECTED_PROJECT=${JSON.stringify(a.project).replace(/"/g, '&quot;')};SELECTED_AGENT_ID='${esc(a.id)}';DRAWER_OPEN=true;setMode('operate');refreshSelectedLog()">${esc(t("inspect"))}</button>
+                            <button onclick="clearBlocker('${esc(a.id)}')">${esc(t("dismiss"))}</button>`}
+                     </div>
                    </div>
+                   ${a.kind !== "decision" && (a.quickActions || []).length ? `
+                     <div style="display:flex;flex-wrap:wrap;gap:6px">
+                       ${a.quickActions.map((qa) => `<button class="primary" onclick="sendQuickReply('${esc(a.id)}',${JSON.stringify(a.project).replace(/"/g, '&quot;')},${JSON.stringify(qa).replace(/"/g, '&quot;')})"><bdi dir="auto">${esc(localizeQuickAction(qa))}</bdi></button>`).join("")}
+                     </div>
+                   ` : ""}
                  </div>
                `).join("")}
              </div>
