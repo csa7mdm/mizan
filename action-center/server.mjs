@@ -1300,7 +1300,7 @@ function buildCliCommand(cliRunner, promptText, cwd, opts = {}) {
   const allowEdits = Boolean(opts.isWorktree) && !Boolean(opts.readonly);
   if (cliRunner === "opencode") {
     const safePrompt = isWin ? promptText.replace(/\r?\n+/g, " ").replace(/\s+/g, " ").trim() : promptText;
-    return { cmd: isWin ? "opencode.cmd" : "opencode", args: ["run", safePrompt], cwd, shell: isWin, closeStdin: true };
+    return { cmd: isWin ? "opencode.cmd" : "opencode", args: ["run", "--", safePrompt], cwd, shell: isWin, closeStdin: true };
   }
   if (cliRunner === "codex") {
     const cx = resolveCodexExecutable();
@@ -2617,7 +2617,7 @@ const server = http.createServer(async (req, res) => {
               }
               if (
                 /(?:error|exception|failed|typeerror|syntaxerror|eaddrinuse|err_)/i.test(line) &&
-                !/(?:failed to load skill|codex_core::session|experimentalwarning|deprecationwarning)/i.test(line)
+                !/(?:failed to load skill|codex_core::session|rmcp::transport|experimentalwarning|deprecationwarning)/i.test(line)
               ) {
                 const count = (worker.errorCounts.get(norm) || 0) + 1;
                 worker.errorCounts.set(norm, count);
