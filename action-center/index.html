@@ -997,6 +997,46 @@
       }
     }
 
+    let KERNEL_LESSONS = { loaded: false, loading: false, installed: false, status: "not_installed", items: [], msg: "" };
+    async function loadKernelLessonsUi() {
+      KERNEL_LESSONS = { ...KERNEL_LESSONS, loading: true, msg: "" };
+      render();
+      try {
+        const res = await api("/api/lessons/candidates");
+        KERNEL_LESSONS = {
+          loaded: true,
+          loading: false,
+          installed: Boolean(res.installed),
+          status: res.status || (res.installed ? "healthy" : "not_installed"),
+          items: Array.isArray(res.items) ? res.items : [],
+          msg: res.error || "",
+        };
+      } catch (err) {
+        KERNEL_LESSONS = { ...KERNEL_LESSONS, loaded: true, loading: false, msg: err.message };
+      }
+      render();
+    }
+    async function reviewKernelLessonUi(id, status) {
+      KERNEL_LESSONS = { ...KERNEL_LESSONS, msg: `${status}...` };
+      render();
+      try {
+        const res = await api(`/api/lessons/${encodeURIComponent(id)}/status`, {
+          method: "POST",
+          body: JSON.stringify({ status }),
+        });
+        const synced = res.agentSync?.ok ? ` · synced ${res.agentSync.synced.length} agents` : "";
+        KERNEL_LESSONS = {
+          ...KERNEL_LESSONS,
+          items: KERNEL_LESSONS.items.filter((x) => x.id !== id),
+          msg: `Lesson ${id} -> ${status}${synced}`,
+        };
+        await refreshState(false);
+      } catch (err) {
+        KERNEL_LESSONS = { ...KERNEL_LESSONS, msg: "Error: " + err.message };
+        render();
+      }
+    }
+
     function loadKaizenCandidate(domain, rootCause, step) {
       const d = document.getElementById("distillDomain");
       const r = document.getElementById("distillRootCause");
@@ -1688,6 +1728,36 @@
 
           <div class="card" style="grid-column:1 / -1">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+              <strong style="font-size:13.5px">${LANG === "ar" ? "مراجعة مرشحات الدروس (إضافة ai-os الاختيارية)" : "Lesson Candidates Review (Optional ai-os Plugin)"}</strong>
+              <div style="display:flex;gap:6px;align-items:center">
+                <span class="badge ${state.aiOsPlugin?.installed ? (state.aiOsPlugin?.status === "healthy" ? "b-green" : "b-yellow") : "b-muted"}">${esc(state.aiOsPlugin?.installed ? (state.aiOsPlugin?.status || "unknown") : "not installed")}</span>
+                ${state.aiOsPlugin?.installed ? `<button class="primary" onclick="loadKernelLessonsUi()">${KERNEL_LESSONS.loading ? "..." : (LANG === "ar" ? "تحديث المرشحات" : "Load Candidates")}</button>` : ""}
+              </div>
+            </div>
+            ${KERNEL_LESSONS.msg ? `<div style="font-size:11.5px;color:#7dd3fc;margin-bottom:8px">${esc(KERNEL_LESSONS.msg)}</div>` : ""}
+            ${!state.aiOsPlugin?.installed ? `
+              <div style="font-size:12px;color:var(--muted)">${LANG === "ar" ? "إضافة ai-os غير مثبّتة (اختيارية). يعمل ميزان بالكامل بدونها." : "ai-os kernel plugin is not installed (optional). Mizan runs fully without it."}</div>
+            ` : (KERNEL_LESSONS.items.length ? `
+              <div style="display:flex;flex-direction:column;gap:6px">
+                ${KERNEL_LESSONS.items.map((l) => `
+                  <div class="task-row">
+                    <div dir="auto" style="flex:1">
+                      <span class="badge b-blue">${esc(l.scope || "global")}</span>
+                      <bdi dir="auto">${esc(l.rule || "")}</bdi>
+                      <div style="font-size:11px;color:var(--muted)">${esc(l.evidence || "")} &middot; ${esc(l.source || "")}</div>
+                    </div>
+                    <div style="display:flex;gap:6px">
+                      <button class="primary" onclick="reviewKernelLessonUi(${JSON.stringify(l.id).replace(/"/g, "&quot;")},'Validated')">${LANG === "ar" ? "اعتماد" : "Validate"}</button>
+                      <button onclick="reviewKernelLessonUi(${JSON.stringify(l.id).replace(/"/g, "&quot;")},'Retired')">${LANG === "ar" ? "رفض" : "Retire"}</button>
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            ` : `<div style="font-size:12px;color:var(--muted)">${KERNEL_LESSONS.loaded ? (LANG === "ar" ? "لا توجد مرشحات معلّقة في النواة." : "No pending candidate lessons in kernel.") : (LANG === "ar" ? "اضغط تحديث المرشحات لتحميل قائمة المراجعة." : "Click Load Candidates to fetch pending lessons from ai-os.")}</div>`)}
+          </div>
+
+          <div class="card" style="grid-column:1 / -1">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
               <strong style="font-size:13.5px">${LANG === "ar" ? "المعرفة الموقّعة والعائد المحلي (Signed Feeds · Kaizen · Local ROI)" : "Signed Feeds, Kaizen Candidates & Local ROI (Zero Telemetry)"}</strong>
               <div style="display:flex;gap:6px;align-items:center">
                 <span class="badge b-green">${(state.feedsSummary?.communityFiles || []).length} ${LANG === "ar" ? "ملفات مجتمع" : "community files"}</span>
@@ -1697,6 +1767,7 @@
             ${FEED_SYNC_MSG ? `<div style="font-size:11.5px;color:#7dd3fc;margin-bottom:8px">${esc(FEED_SYNC_MSG)}</div>` : ""}
             <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px">
               <span class="badge b-green">Prefix Saved: ~${esc(state.localRoi?.prefixSavedPerTurn || 0)} tok/turn (${esc(state.localRoi?.prefixReductionPct || 0)}%)</span>
+              <span class="badge b-blue">Measured Runs: ${esc(state.localRoi?.measuredRuns || 0)} (${esc(state.localRoi?.measuredInputTokens || 0)} in / ${esc(state.localRoi?.measuredOutputTokens || 0)} out · $${esc(Number(state.localRoi?.measuredCostUsd || 0).toFixed(4))})</span>
               <span class="badge b-blue">Diff Verifications: ${esc(state.localRoi?.diffVerifications || 0)}</span>
               <span class="badge b-purple">Worktree Merges: ${esc(state.localRoi?.worktreeMerges || 0)}</span>
               <span class="badge b-yellow">Circuit Breaker Saves: ${esc(state.localRoi?.breakerTrips || 0)}</span>

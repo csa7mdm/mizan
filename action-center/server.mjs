@@ -7,6 +7,13 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { distillLesson, scanInboundMarkdown } from "../ops/distill-lesson.mjs";
 import { syncCommunityFeed } from "../ops/feed-sync.mjs";
+import { selectRoute, recordRouteOutcome } from "../ops/route-task.mjs";
+import { updateRouterIntel } from "../ops/update-router-intel.mjs";
+import {
+  createKernelSupervisor,
+  loadAiOsPluginConfig,
+  syncAgentsFromLessons,
+} from "../ops/kernel-plugin.mjs";
 
 function expandHome(p) {
   if (!p) return p;
@@ -382,7 +389,7 @@ const SESSION_WINDOW_MS = Number(process.env.MIZAN_SESSION_WINDOW_MS || 15 * 60 
 function discoverLiveSessions(projects) {
   const now = Date.now();
   if (discoveryCache.ts && now - discoveryCache.ts < 4000) return discoveryCache.sessions;
-  const cutoffMs = now - SESSION_WINDOW_MS;
+  const cutoffMs = now - SESSION_WINDOW_MS; // default: last 15 minutes (keeps screen calm, zero history loss)
   const sessions = [
     ...discoverAntigravitySessions(projects, cutoffMs),
     ...discoverClaudeCodeSessions(projects, cutoffMs),
@@ -396,7 +403,9 @@ function mergeSessions(stored, discovered) {
   const byId = new Map();
   for (const s of stored || []) {
     const id = String(s.id || "");
+    // Auto-prune dead managed worker ghosts from previous server runs
     if (id.startsWith("W-") && !ACTIVE_WORKERS.has(id)) continue;
+    // Expire stale auto-discovered CC-*/AG-* ghosts older than SESSION_WINDOW_MS (unless missing updatedAt)
     if ((id.startsWith("CC-") || id.startsWith("AG-")) && s.updatedAt) {
       const age = now - Date.parse(s.updatedAt);
       if (Number.isFinite(age) && age > SESSION_WINDOW_MS) continue;
@@ -565,16 +574,21 @@ function listProjectWorktrees(projectPath) {
     for (const entry of fs.readdirSync(wtRoot, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
       const wtPath = path.join(wtRoot, entry.name);
+      // Guard: skip orphaned folders without a worktree .git pointer so git does not walk up to parent master/main
+      if (!fs.existsSync(path.join(wtPath, ".git"))) continue;
       let branch = `mizan/${entry.name.toLowerCase()}`;
       let statusLines = [];
       let commitsAhead = 0;
       try {
         branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: wtPath, encoding: "utf8", windowsHide: true, timeout: 4000 }).trim() || branch;
+        if (branch === "main" || branch === "master") continue;
         const st = execFileSync("git", ["status", "--short"], { cwd: wtPath, encoding: "utf8", windowsHide: true, timeout: 4000 }).trim();
         statusLines = st ? st.split(/\r?\n/) : [];
         const ahead = execFileSync("git", ["rev-list", "--count", `HEAD..${branch}`], { cwd: dir, encoding: "utf8", windowsHide: true, timeout: 4000 }).trim();
         commitsAhead = Number(ahead) || 0;
-      } catch {}
+      } catch {
+        continue;
+      }
       out.push({
         id: entry.name,
         path: wtPath,
@@ -1034,6 +1048,12 @@ function computeNeedsAttention(liveSessions, decisions, workers) {
 const watchdogTimer = setInterval(runStallWatchdog, Math.min(15000, Math.max(150, Math.floor(STALL_THRESHOLD_MS / 2))));
 watchdogTimer.unref();
 
+const kernelSupervisor = createKernelSupervisor({
+  brainRoot: BRAIN_ROOT,
+  logActivity: (entry) => logActivity(entry),
+  intervalMs: Math.max(500, Number(process.env.BRAIN_KERNEL_POLL_MS || 60000)),
+});
+
 let telemetryCache = { ts: 0, data: null };
 
 function logActivity(entry = {}) {
@@ -1047,6 +1067,12 @@ function logActivity(entry = {}) {
     summary: String(entry.summary || "").slice(0, 260),
     lesson: entry.lesson ? String(entry.lesson).slice(0, 220) : null,
   };
+  if (entry.input_tokens != null || entry.output_tokens != null || entry.cost_usd != null) {
+    row.input_tokens = Math.max(0, Math.round(Number(entry.input_tokens) || 0));
+    row.output_tokens = Math.max(0, Math.round(Number(entry.output_tokens) || 0));
+    row.cost_usd = Number((Number(entry.cost_usd) || 0).toFixed(6));
+    row.token_measured = Boolean(entry.token_measured);
+  }
   try {
     fs.mkdirSync(OPS_DIR, { recursive: true });
     fs.appendFileSync(ACTIVITY_LOG_PATH, JSON.stringify(row) + "\n", "utf8");
@@ -1234,11 +1260,14 @@ function getMissionWorkersSnapshot() {
       personaId: w.personaId,
       personaName: w.personaName,
       cliRunner: w.cliRunner,
+      readonly: Boolean(w.readonly),
       project: w.project,
       branch: w.branch || null,
       worktreePath: w.worktreePath || null,
       goal: w.goal || "",
       lastSnippet: w.lastSnippet || "",
+      finalAnswer: w.finalAnswer || "",
+      usage: w.usage || null,
       portBase: w.portBase || null,
       portRange: w.portRange || null,
       fsWarning: w.fsWarning || null,
@@ -1255,7 +1284,7 @@ function getAllowedReadDirs() {
   const policy = loadEnterprisePolicy();
   const candidates = [
     OPS_DIR,
-    process.env.BRAIN_SHARED_COMPONENTS_DIR || "",
+    process.env.BRAIN_SHARED_COMPONENTS_DIR || "E:\\workspace\\shared-components",
     ...(Array.isArray(policy?.allowedReadDirs) ? policy.allowedReadDirs.map((d) => expandHome(String(d))) : []),
   ];
   const seen = new Set();
@@ -1295,19 +1324,195 @@ function resolveCodexExecutable() {
   return cachedCodexBin;
 }
 
+const RUNNER_TOKEN_RATES_PER_M = {
+  opencode: { input: 0, output: 0, cacheRead: 0 },
+  ollama: { input: 0, output: 0, cacheRead: 0 },
+  "mock-echo": { input: 0, output: 0, cacheRead: 0 },
+  codex: { input: 2.5, output: 10.0, cacheRead: 0.625 },
+  claude: { input: 3.0, output: 15.0, cacheRead: 0.3 },
+};
+
+function stripAnsiCodes(text) {
+  return String(text || "").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+}
+
+function extractReadableSnippetFromLine(line) {
+  const trimmed = String(line || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    try {
+      const ev = JSON.parse(trimmed);
+      if (ev.type === "text" && ev.part?.text) return String(ev.part.text).trim().split(/\r?\n/).pop() || "";
+      if (ev.type === "tool_use" && ev.part?.tool) return `Tool: ${ev.part.tool}`;
+      if (ev.type === "step_finish" && ev.part?.tokens) {
+        const t = ev.part.tokens;
+        return `Step done (${t.input || 0} in / ${t.output || 0} out)`;
+      }
+      if (ev.type === "item.started" && ev.item?.type === "command_execution" && ev.item?.command) {
+        return `Run: ${String(ev.item.command).slice(0, 120)}`;
+      }
+      if (ev.type === "item.completed" && ev.item?.type === "agent_message" && ev.item?.text) {
+        return String(ev.item.text).trim().split(/\r?\n/).pop() || "";
+      }
+      if (ev.type === "turn.completed" && ev.usage) {
+        return `Turn done (${ev.usage.input_tokens || 0} in / ${ev.usage.output_tokens || 0} out)`;
+      }
+      if (ev.type === "result" && typeof ev.result === "string") {
+        return ev.result.trim().split(/\r?\n/).pop() || "";
+      }
+      return "";
+    } catch {}
+  }
+  return stripAnsiCodes(trimmed);
+}
+
+function extractWorkerTelemetryAndAnswer(rawLog, cliRunner = "") {
+  const cleanRaw = stripAnsiCodes(rawLog || "");
+  const lines = cleanRaw.split(/\r?\n/);
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let costUsd = 0;
+  let hasExplicitCost = false;
+  let measured = false;
+  const jsonTexts = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) continue;
+    let ev;
+    try {
+      ev = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!ev || typeof ev !== "object") continue;
+
+    // OpenCode --format json
+    if (ev.type === "text" && typeof ev.part?.text === "string" && ev.part.text.trim()) {
+      jsonTexts.push(ev.part.text.trim());
+    }
+    if (ev.type === "step_finish" && ev.part?.tokens) {
+      inputTokens += Number(ev.part.tokens.input || 0);
+      outputTokens += Number(ev.part.tokens.output || 0) + Number(ev.part.tokens.reasoning || 0);
+      cacheReadTokens += Number(ev.part.tokens.cache?.read || 0);
+      if (ev.part.cost != null && Number.isFinite(Number(ev.part.cost))) {
+        costUsd += Number(ev.part.cost);
+        hasExplicitCost = true;
+      }
+      measured = true;
+    }
+
+    // Codex exec --json
+    if (ev.type === "item.completed" && ev.item?.type === "agent_message" && typeof ev.item?.text === "string" && ev.item.text.trim()) {
+      jsonTexts.push(ev.item.text.trim());
+    }
+    if (ev.type === "turn.completed" && ev.usage) {
+      inputTokens += Number(ev.usage.input_tokens || 0);
+      outputTokens += Number(ev.usage.output_tokens || 0);
+      cacheReadTokens += Number(ev.usage.cached_input_tokens || 0);
+      measured = true;
+    }
+
+    // Claude --output-format json
+    if ((ev.type === "result" || ev.result != null) && ev.usage) {
+      inputTokens += Number(ev.usage.input_tokens || 0);
+      outputTokens += Number(ev.usage.output_tokens || 0);
+      cacheReadTokens += Number(ev.usage.cache_read_input_tokens || 0);
+      if (ev.total_cost_usd != null || ev.cost_usd != null) {
+        costUsd += Number(ev.total_cost_usd ?? ev.cost_usd ?? 0);
+        hasExplicitCost = true;
+      }
+      measured = true;
+      if (typeof ev.result === "string" && ev.result.trim()) {
+        jsonTexts.push(ev.result.trim());
+      }
+    }
+  }
+
+  // Fallback for plain Codex "tokens used\n12,345"
+  if (!measured) {
+    const m = cleanRaw.match(/tokens used\s*\r?\n\s*([0-9,]+)/i);
+    if (m) {
+      const total = Number(m[1].replace(/,/g, "")) || 0;
+      if (total > 0) {
+        inputTokens = total;
+        measured = true;
+      }
+    }
+  }
+
+  if (measured && !hasExplicitCost) {
+    const rate = RUNNER_TOKEN_RATES_PER_M[cliRunner] || { input: 0, output: 0, cacheRead: 0 };
+    const billableInput = Math.max(0, inputTokens - cacheReadTokens);
+    costUsd =
+      (billableInput / 1_000_000) * rate.input +
+      (cacheReadTokens / 1_000_000) * rate.cacheRead +
+      (outputTokens / 1_000_000) * rate.output;
+  }
+
+  let finalAnswer = "";
+  if (jsonTexts.length) {
+    finalAnswer = jsonTexts[jsonTexts.length - 1];
+  } else {
+    // Plain-text extraction: strip Mizan header/footer and tool noise
+    let body = cleanRaw;
+    const headerEnd = body.indexOf("\n\n");
+    if (body.startsWith("=== W-") && headerEnd !== -1) {
+      body = body.slice(headerEnd + 2);
+    }
+    body = body.replace(/\r?\n=== (?:EXITED|SPAWN ERROR|CIRCUIT BREAKER)[\s\S]*$/m, "").trim();
+
+    if (cliRunner === "opencode") {
+      const turnMatches = [...body.matchAll(/^>\s+(?:build|plan|ask)\b[^\r\n]*$/gim)];
+      if (turnMatches.length) {
+        const last = turnMatches[turnMatches.length - 1];
+        body = body.slice(last.index + last[0].length).trim();
+      }
+      body = body
+        .split(/\r?\n/)
+        .filter((l) => !/^(?:→\s*Read\b|\$\s+|✱\s*(?:Grep|Glob)\b)/.test(l.trim()))
+        .join("\n")
+        .trim();
+    } else if (cliRunner === "codex") {
+      const codexIdx = body.lastIndexOf("\ncodex\n");
+      if (codexIdx !== -1) {
+        body = body.slice(codexIdx + 7);
+      }
+      body = body.replace(/\r?\ntokens used\r?\n[0-9,]+\s*$/i, "").trim();
+    }
+    finalAnswer = body;
+  }
+
+  finalAnswer = String(finalAnswer || "").trim().slice(0, 4000);
+  return {
+    finalAnswer,
+    usage: {
+      input_tokens: Math.max(0, Math.round(inputTokens)),
+      output_tokens: Math.max(0, Math.round(outputTokens)),
+      cache_read_tokens: Math.max(0, Math.round(cacheReadTokens)),
+      total_tokens: Math.max(0, Math.round(inputTokens + outputTokens)),
+      cost_usd: Number(Math.max(0, costUsd).toFixed(6)),
+      measured,
+    },
+  };
+}
+
 function buildCliCommand(cliRunner, promptText, cwd, opts = {}) {
   const isWin = process.platform === "win32";
   const allowEdits = Boolean(opts.isWorktree) && !Boolean(opts.readonly);
+  const structured = Boolean(opts.structuredOutput);
   if (cliRunner === "opencode") {
-    const safePrompt = isWin ? promptText.replace(/\r?\n+/g, " ").replace(/\s+/g, " ").trim() : promptText;
-    return { cmd: isWin ? "opencode.cmd" : "opencode", args: ["run", "--", safePrompt], cwd, shell: isWin, closeStdin: true };
+    const args = structured ? ["run", "--format", "json"] : ["run"];
+    return { cmd: isWin ? "opencode.cmd" : "opencode", args, cwd, shell: isWin, stdinPrompt: promptText, closeStdin: true, outputFormat: structured ? "json" : "text" };
   }
   if (cliRunner === "codex") {
     const cx = resolveCodexExecutable();
     const extra = allowEdits
-      ? ["-s", "workspace-write", "--skip-git-repo-check"]
-      : ["-s", "read-only", "--skip-git-repo-check"];
-    return { cmd: cx.cmd, args: ["exec", ...extra, promptText], cwd, shell: cx.shell, closeStdin: true };
+      ? ["-C", cwd, "-s", "workspace-write", "--skip-git-repo-check"]
+      : ["-C", cwd, "-s", "read-only", "--skip-git-repo-check"];
+    const args = structured ? ["exec", "--json", ...extra, promptText] : ["exec", ...extra, promptText];
+    return { cmd: cx.cmd, args, cwd, shell: cx.shell, closeStdin: true, outputFormat: structured ? "json" : "text" };
   }
   if (cliRunner === "claude") {
     const addDirArgs = [];
@@ -1315,16 +1520,18 @@ function buildCliCommand(cliRunner, promptText, cwd, opts = {}) {
       addDirArgs.push("--add-dir", d);
     }
     const permArgs = allowEdits ? ["--permission-mode", "acceptEdits"] : [];
-    return { cmd: "claude", args: [...addDirArgs, ...permArgs, "-p", promptText], cwd, shell: false, closeStdin: true };
+    const fmtArgs = structured ? ["--output-format", "json"] : [];
+    return { cmd: "claude", args: [...addDirArgs, ...permArgs, ...fmtArgs, "-p", promptText], cwd, shell: false, closeStdin: true, outputFormat: structured ? "json" : "text" };
   }
   if (cliRunner === "ollama") {
-    return { cmd: "ollama", args: ["run", "qwen2.5-coder:7b", promptText], cwd, shell: false, closeStdin: true };
+    return { cmd: "ollama", args: ["run", "qwen2.5-coder:7b", promptText], cwd, shell: false, closeStdin: true, outputFormat: "text" };
   }
   if (cliRunner === "mock-echo" && process.env.BRAIN_AC_TEST_MOCK_ARENA === "1") {
     return {
       cmd: process.execPath,
       args: ["-e", `process.stdout.write("MOCK_REPLY: " + process.argv[1]);`, promptText],
       cwd,
+      outputFormat: "text",
     };
   }
   return null;
@@ -1395,6 +1602,38 @@ function readJson(filePath, fallback) {
 function writeJson(filePath, obj) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, JSON.stringify(obj, null, 2) + "\n", "utf8");
+}
+
+// Portfolio: curated cards from ops/PORTFOLIO.json plus live git/HANDOFF facts per path.
+// ponytail: computed per request (~1 s for ~12 repos); add a 30 s cache if the page gets polled harder.
+async function repoFacts(dir) {
+  const out = { exists: fs.existsSync(dir) };
+  if (!out.exists) return out;
+  try { out.handoffAt = fs.statSync(path.join(dir, "HANDOFF.md")).mtime.toISOString(); } catch {}
+  const git = (...args) => new Promise((resolve) =>
+    execFile("git", ["-C", dir, ...args], { timeout: 8000, windowsHide: true }, (err, stdout) => resolve(err ? null : stdout.trim())));
+  const [branch, status, log] = await Promise.all([
+    git("branch", "--show-current"),
+    git("status", "--porcelain"),
+    git("log", "-1", "--format=%cI%x09%s"),
+  ]);
+  if (log !== null) {
+    out.branch = branch || "";
+    out.dirty = status ? status.split("\n").filter(Boolean).length : 0;
+    const [at, ...subject] = log.split("\t");
+    out.lastCommitAt = at;
+    out.lastCommit = subject.join("\t").slice(0, 120);
+  }
+  return out;
+}
+
+async function getPortfolio() {
+  const pf = readJson(path.join(OPS_DIR, "PORTFOLIO.json"), { projects: [] });
+  const paths = [...new Set(pf.projects.map((p) => p.path))];
+  const facts = Object.fromEntries(await Promise.all(paths.map(async (p) => [p, await repoFacts(p)])));
+  for (const p of pf.projects) p.live = facts[p.path];
+  pf.generatedAt = new Date().toISOString();
+  return pf;
 }
 
 function readText(filePath) {
@@ -1501,7 +1740,7 @@ function computeLiveTelemetry(fleet) {
     brain: {
       root: BRAIN_ROOT,
       activeLessons,
-      maxLessons: 30,
+      maxLessons: 40,
       pendingLessons,
       projectCount: projects.length,
     },
@@ -1604,11 +1843,21 @@ function getKaizenCandidates(limit = 10) {
   for (const line of pendingRaw.split(/\r?\n/).filter(Boolean)) {
     try {
       const row = JSON.parse(line);
+      const ruleText = typeof row.rule === "string" ? row.rule.trim() : "";
+      const tagMatch = ruleText.match(/^\[([a-z0-9-]+)\]\s+(.+)$/i);
+      const parsedTag = tagMatch ? tagMatch[1].toLowerCase() : null;
+      const cleanRule = tagMatch ? tagMatch[2] : ruleText;
+      const scopeTag = typeof row.scope === "string" && row.scope.startsWith("stack:") ? row.scope.slice(6) : null;
       out.push({
-        source: "lessons-pending",
-        domain_tag: row.tag || row.domain_tag || "general",
-        root_cause_summary: row.summary || row.root_cause_summary || row.lesson || String(row.text || ""),
-        mitigation_steps: Array.isArray(row.mitigation_steps) ? row.mitigation_steps : [row.fix || row.lesson || "Apply verified fix"],
+        source: row.source || "lessons-pending",
+        scope: row.scope || "global",
+        evidence: row.evidence || "",
+        rule: ruleText || row.summary || row.root_cause_summary || row.lesson || String(row.text || ""),
+        domain_tag: row.tag || row.domain_tag || parsedTag || scopeTag || "general",
+        root_cause_summary: cleanRule || row.summary || row.root_cause_summary || row.lesson || String(row.text || ""),
+        mitigation_steps: Array.isArray(row.mitigation_steps)
+          ? row.mitigation_steps
+          : [row.fix || cleanRule || row.lesson || "Apply verified fix"],
         ts: row.ts || "",
       });
     } catch {}
@@ -1638,10 +1887,30 @@ function computeLocalRoi(live) {
   let breakerTrips = 0;
   let diffVerifications = 0;
   let worktreeMerges = 0;
+  let measuredRuns = 0;
+  let measuredInputTokens = 0;
+  let measuredOutputTokens = 0;
+  let measuredCostUsd = 0;
+  const measuredByAgent = {};
   for (const r of recent) {
     if (r.action === "circuit_breaker_tripped") breakerTrips++;
     if (r.action === "fresh_diff_verify") diffVerifications++;
     if (r.action === "worktree_merged") worktreeMerges++;
+    if (r.token_measured === true || (typeof r.input_tokens === "number" && (r.input_tokens > 0 || r.output_tokens > 0))) {
+      const inTok = Math.max(0, Number(r.input_tokens) || 0);
+      const outTok = Math.max(0, Number(r.output_tokens) || 0);
+      const cost = Math.max(0, Number(r.cost_usd) || 0);
+      measuredRuns++;
+      measuredInputTokens += inTok;
+      measuredOutputTokens += outTok;
+      measuredCostUsd += cost;
+      const ag = String(r.agent || "unknown");
+      if (!measuredByAgent[ag]) measuredByAgent[ag] = { runs: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0 };
+      measuredByAgent[ag].runs++;
+      measuredByAgent[ag].input_tokens += inTok;
+      measuredByAgent[ag].output_tokens += outTok;
+      measuredByAgent[ag].cost_usd = Number((measuredByAgent[ag].cost_usd + cost).toFixed(6));
+    }
   }
   const receipts = Object.values(readJson(VERIFICATION_RECEIPTS_PATH, { receipts: {} }).receipts || {});
   return {
@@ -1653,6 +1922,11 @@ function computeLocalRoi(live) {
     diffVerifications,
     worktreeMerges,
     stampedReceipts: receipts.length,
+    measuredRuns,
+    measuredInputTokens,
+    measuredOutputTokens,
+    measuredCostUsd: Number(measuredCostUsd.toFixed(6)),
+    measuredByAgent,
     zeroTelemetry: true,
   };
 }
@@ -1712,6 +1986,8 @@ function getFullState() {
     projectWorktrees,
     layoutPlugins: listLayoutPlugins(),
     feedsSummary: getFeedsConfig(),
+    aiOsPlugin: kernelSupervisor.getStatus(),
+    capabilityRouter: readJson(path.join(OPS_DIR, "CAPABILITY-ROUTER.json"), null),
     kaizenCandidates: getKaizenCandidates(6),
     localRoi: computeLocalRoi(live),
     fleet: { ...fleet, agents: enrichedAgents },
@@ -2238,8 +2514,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
-      const html = readText(path.join(__dirname, "index.html"));
+    if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html" || url.pathname === "/portfolio")) {
+      const html = readText(path.join(__dirname, url.pathname === "/portfolio" ? "portfolio.html" : "index.html"));
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
@@ -2295,6 +2571,11 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && url.pathname === "/api/state") {
       sendJson(res, 200, getFullState());
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/portfolio") {
+      sendJson(res, 200, await getPortfolio());
       return;
     }
 
@@ -2538,7 +2819,7 @@ const server = http.createServer(async (req, res) => {
           wtInfo = useWorktree ? createIsolatedWorktree(projectPath, workerId) : null;
           const runCwd = wtInfo ? wtInfo.worktreePath : projectPath;
           const fullPrompt = `${persona.promptPrefix}\n\nProject: ${project}\nMission Goal: ${goal}\nAllocated Port Block: ${portBlock.range} (use MIZAN_PORT=${portBlock.base})\nRules: Stay strictly within scope. Report concrete output concisely.`;
-          const spec = buildCliCommand(persona.cliRunner, fullPrompt, runCwd, { isWorktree: Boolean(wtInfo), readonly: Boolean(persona.readonly) });
+          const spec = buildCliCommand(persona.cliRunner, fullPrompt, runCwd, { isWorktree: Boolean(wtInfo), readonly: Boolean(persona.readonly), structuredOutput: true });
           if (!spec) {
             throw new Error(`Unsupported CLI runner: ${persona.cliRunner}`);
           }
@@ -2562,8 +2843,13 @@ const server = http.createServer(async (req, res) => {
             windowsHide: true,
             stdio: ["pipe", "pipe", "pipe"],
           });
-          if (spec.closeStdin && proc.stdin) {
-            try { proc.stdin.end(); } catch {}
+          if (proc.stdin) {
+            if (spec.stdinPrompt) {
+              try { proc.stdin.write(spec.stdinPrompt + "\n"); } catch {}
+            }
+            if (spec.closeStdin) {
+              try { proc.stdin.end(); } catch {}
+            }
           }
           proc.stdout.pipe(outStream, { end: false });
           proc.stderr.pipe(outStream, { end: false });
@@ -2576,6 +2862,7 @@ const server = http.createServer(async (req, res) => {
             personaId: persona.id,
             personaName: persona.name,
             cliRunner: persona.cliRunner,
+            readonly: Boolean(persona.readonly),
             project,
             goal: goal.slice(0, 140),
             worktreePath: wtInfo ? wtInfo.worktreePath : null,
@@ -2588,6 +2875,8 @@ const server = http.createServer(async (req, res) => {
             startedMs: nowMs,
             lastOutputAt: nowMs,
             lastSnippet: "",
+            finalAnswer: "",
+            usage: null,
             recentLines: [],
             errorCounts: new Map(),
             blockerReason: null,
@@ -2596,34 +2885,49 @@ const server = http.createServer(async (req, res) => {
             logFile,
             proc,
           };
+          let capturedOutput = "";
+          const MAX_CAPTURE_CHARS = 512 * 1024;
           const recordActivity = (chunk) => {
             worker.lastOutputAt = Date.now();
             if (worker.status === "stalled") {
               worker.status = "running";
               worker.blockerReason = null;
             }
-            const lines = chunk.toString("utf8").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-            if (lines.length) worker.lastSnippet = lines[lines.length - 1].slice(0, 120);
-            for (const line of lines) {
-              const norm = line.toLowerCase().replace(/\d+/g, "#").slice(0, 100);
-              if (norm.length >= 3) {
-                worker.recentLines.push(norm);
-                if (worker.recentLines.length > 24) worker.recentLines.shift();
-                const trigram = detect3GramLoop(worker.recentLines);
-                if (trigram) {
-                  tripCircuitBreaker(worker, `3-gram action loop (${trigram.count}x): ${trigram.signature}`);
-                  break;
-                }
+            const textChunk = chunk.toString("utf8");
+            if (capturedOutput.length < MAX_CAPTURE_CHARS) {
+              capturedOutput += textChunk.slice(0, MAX_CAPTURE_CHARS - capturedOutput.length);
+            }
+            const lines = textChunk.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+            for (let i = lines.length - 1; i >= 0; i--) {
+              const readable = extractReadableSnippetFromLine(lines[i]);
+              if (readable) {
+                worker.lastSnippet = readable.slice(0, 120);
+                break;
               }
-              if (
-                /(?:error|exception|failed|typeerror|syntaxerror|eaddrinuse|err_)/i.test(line) &&
-                !/(?:failed to load skill|codex_core::session|rmcp::transport|experimentalwarning|deprecationwarning)/i.test(line)
-              ) {
-                const count = (worker.errorCounts.get(norm) || 0) + 1;
-                worker.errorCounts.set(norm, count);
-                if (count >= LOOP_ERROR_THRESHOLD) {
-                  tripCircuitBreaker(worker, `Repeated error loop (${count}x): ${line.slice(0, 100)}`);
-                  break;
+            }
+            for (const line of lines) {
+              const isJsonEvent = line.startsWith("{");
+              if (!isJsonEvent) {
+                const norm = line.toLowerCase().replace(/\d+/g, "#").slice(0, 100);
+                if (norm.length >= 3) {
+                  worker.recentLines.push(norm);
+                  if (worker.recentLines.length > 24) worker.recentLines.shift();
+                  const trigram = detect3GramLoop(worker.recentLines);
+                  if (trigram) {
+                    tripCircuitBreaker(worker, `3-gram action loop (${trigram.count}x): ${trigram.signature}`);
+                    break;
+                  }
+                }
+                if (
+                  /(?:error|exception|failed|typeerror|syntaxerror|eaddrinuse|err_)/i.test(line) &&
+                  !/(?:failed to load skill|codex_core::session|rmcp::transport|experimentalwarning|deprecationwarning)/i.test(line)
+                ) {
+                  const count = (worker.errorCounts.get(norm) || 0) + 1;
+                  worker.errorCounts.set(norm, count);
+                  if (count >= LOOP_ERROR_THRESHOLD) {
+                    tripCircuitBreaker(worker, `Repeated error loop (${count}x): ${line.slice(0, 100)}`);
+                    break;
+                  }
                 }
               }
             }
@@ -2656,7 +2960,48 @@ const server = http.createServer(async (req, res) => {
               worker.status = code === 0 ? "done" : "failed";
             }
             worker.exitCode = code;
-            if (code !== 0 && worker.status !== "stopped") {
+            const extracted = extractWorkerTelemetryAndAnswer(capturedOutput, persona.cliRunner);
+            worker.usage = extracted.usage;
+            if (code === 0 && extracted.finalAnswer) {
+              worker.finalAnswer = extracted.finalAnswer;
+            }
+            try {
+              const startedMs = worker.startedAt ? Date.parse(worker.startedAt) : Date.now();
+              const capMap = {
+                "claude-code": "deep-refactor",
+                codex: "verify-diff",
+                opencode: "boilerplate-docs",
+                antigravity: "browser-media",
+                cursor: "surgical-edit",
+              };
+              recordRouteOutcome({
+                capability: body.capability || capMap[persona.preferredAgent] || "deep-refactor",
+                agent: persona.preferredAgent || persona.cliRunner,
+                passed: code === 0 && worker.status === "done",
+                durationMs: Math.max(0, Date.now() - startedMs),
+                project,
+                brainRoot: BRAIN_ROOT,
+              });
+            } catch {}
+            if (code === 0 && worker.status === "done") {
+              const u = extracted.usage;
+              const usageSuffix = u.measured
+                ? ` (${u.input_tokens} in / ${u.output_tokens} out, $${u.cost_usd.toFixed(4)})`
+                : "";
+              logActivity({
+                category: "control-plane",
+                action: "worker_completed",
+                project,
+                agent: persona.preferredAgent || persona.cliRunner,
+                status: "ok",
+                summary: `${persona.name} completed${usageSuffix}`,
+                input_tokens: u.input_tokens,
+                output_tokens: u.output_tokens,
+                cost_usd: u.cost_usd,
+                token_measured: u.measured,
+              });
+            } else if (code !== 0 && worker.status !== "stopped") {
+              const u = extracted.usage;
               logActivity({
                 category: "control-plane",
                 action: "worker_failed",
@@ -2664,6 +3009,10 @@ const server = http.createServer(async (req, res) => {
                 agent: persona.preferredAgent || persona.cliRunner,
                 status: "failed",
                 summary: `${persona.name} exited with code ${code}${worker.lastSnippet ? `: ${worker.lastSnippet}` : ""}`,
+                input_tokens: u.input_tokens,
+                output_tokens: u.output_tokens,
+                cost_usd: u.cost_usd,
+                token_measured: u.measured,
               });
             }
             if (!outStream.writableEnded) {
@@ -3143,6 +3492,89 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "GET" && url.pathname === "/api/lessons/candidates") {
+      const cfg = loadAiOsPluginConfig(BRAIN_ROOT);
+      if (!cfg.installed) {
+        sendJson(res, 200, { ok: true, installed: false, status: "not_installed", items: [] });
+        return;
+      }
+      try {
+        const kRes = await fetch(`${cfg.url}/lessons?status=candidate&count=200`, {
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!kRes.ok) {
+          sendJson(res, 200, { ok: false, installed: true, status: "error", error: `Kernel HTTP ${kRes.status}`, items: [] });
+          return;
+        }
+        const items = await kRes.json();
+        sendJson(res, 200, {
+          ok: true,
+          installed: true,
+          status: "healthy",
+          items: Array.isArray(items) ? items : [],
+        });
+      } catch (err) {
+        sendJson(res, 200, {
+          ok: false,
+          installed: true,
+          status: "down",
+          error: err?.message || "Kernel unreachable",
+          items: [],
+        });
+      }
+      return;
+    }
+
+    const lessonStatusMatch = url.pathname.match(/^\/api\/lessons\/([^/]+)\/status$/);
+    if (req.method === "POST" && lessonStatusMatch) {
+      const lessonId = decodeURIComponent(lessonStatusMatch[1]);
+      const body = await parseBody(req);
+      const nextStatus = String(body.status || "").trim();
+      if (nextStatus !== "Validated" && nextStatus !== "Retired") {
+        sendJson(res, 400, { error: "status must be 'Validated' or 'Retired'" });
+        return;
+      }
+      const cfg = loadAiOsPluginConfig(BRAIN_ROOT);
+      if (!cfg.installed) {
+        sendJson(res, 503, { ok: false, installed: false, status: "not_installed", error: "ai-os plugin not installed" });
+        return;
+      }
+      try {
+        const kRes = await fetch(`${cfg.url}/lessons/${encodeURIComponent(lessonId)}/status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: nextStatus }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!kRes.ok) {
+          const detail = await kRes.text().catch(() => "");
+          sendJson(res, kRes.status >= 400 && kRes.status < 600 ? kRes.status : 502, {
+            ok: false,
+            error: detail || `Kernel HTTP ${kRes.status}`,
+          });
+          return;
+        }
+        let agentSync = null;
+        if (nextStatus === "Validated") {
+          agentSync = syncAgentsFromLessons(BRAIN_ROOT, {
+            homeDir: process.env.BRAIN_SYNC_HOME || os.homedir(),
+          });
+        }
+        logActivity({
+          category: "decision",
+          action: "lesson_review",
+          project: "Brain v2",
+          agent: "owner",
+          status: "ok",
+          summary: `Lesson ${lessonId} -> ${nextStatus}${agentSync?.ok ? ` (synced ${agentSync.synced.length} agents)` : ""}`,
+        });
+        sendJson(res, 200, { ok: true, id: lessonId, status: nextStatus, agentSync });
+      } catch (err) {
+        sendJson(res, 502, { ok: false, error: err?.message || "Kernel unreachable" });
+      }
+      return;
+    }
+
     if (req.method === "POST" && url.pathname === "/api/knowledge/distill-preview") {
       const body = await parseBody(req);
       if (typeof body.markdown === "string") {
@@ -3156,6 +3588,60 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && url.pathname === "/api/audit/verify") {
       sendJson(res, 200, verifyAuditTrail());
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/route") {
+      const body = await parseBody(req);
+      const decision = selectRoute({
+        capability: body.capability,
+        brainRoot: BRAIN_ROOT,
+        cwd: body.cwd ? expandHome(String(body.cwd)) : null,
+      });
+      sendJson(res, decision.ok ? 200 : 400, decision);
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/router/brief") {
+      sendJson(res, 200, {
+        ok: true,
+        router: readJson(path.join(OPS_DIR, "CAPABILITY-ROUTER.json"), null),
+        brief: readText(path.join(OPS_DIR, "ROUTER-BRIEF.md")),
+      });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/router/refresh") {
+      const body = await parseBody(req);
+      const summary = await updateRouterIntel({
+        brainRoot: BRAIN_ROOT,
+        offline: Boolean(body.offline),
+      });
+      sendJson(res, 200, {
+        ok: true,
+        summary,
+        router: readJson(path.join(OPS_DIR, "CAPABILITY-ROUTER.json"), null),
+        brief: readText(path.join(OPS_DIR, "ROUTER-BRIEF.md")),
+      });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/router/outcome") {
+      const body = await parseBody(req);
+      if (!body.capability || !body.agentId) {
+        sendJson(res, 400, { error: "capability and agentId are required" });
+        return;
+      }
+      const resOutcome = recordRouteOutcome({
+        capability: String(body.capability),
+        agentId: String(body.agentId),
+        passed: Boolean(body.passed),
+        durationMs: Number(body.durationMs || 0),
+        project: String(body.project || "unknown"),
+        notes: String(body.notes || ""),
+        brainRoot: BRAIN_ROOT,
+      });
+      sendJson(res, 200, { ok: true, ...resOutcome });
       return;
     }
 
@@ -3557,4 +4043,5 @@ server.listen(PORT, HOST, () => {
     console.log(`Tailscale mobile URL: http://${tsIp}:${actualPort}/?token=${AC_TOKEN}`);
   }
   console.log(`Source of truth: ${BRAIN_ROOT}`);
+  kernelSupervisor.start();
 });

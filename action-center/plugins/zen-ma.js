@@ -66,6 +66,48 @@
       return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
     };
 
+    const fmtTok = (n) => {
+      const v = Number(n) || 0;
+      return v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(v);
+    };
+
+    const fmtUsage = (u) => {
+      if (!u || !u.measured) return "";
+      const costStr = u.cost_usd > 0 ? `$${u.cost_usd.toFixed(4)}` : "$0";
+      return `${fmtTok(u.input_tokens)} in · ${fmtTok(u.output_tokens)} out · ${costStr}`;
+    };
+
+    const renderCalmAnswer = (text) => {
+      return esc(text || "")
+        .replace(/`([^`\n]+)`/g, '<code style="background:rgba(148,163,184,.14);padding:0 4px;border-radius:4px;font-size:12.5px">$1</code>')
+        .replace(/\*\*([^*\n]+)\*\*/g, '<strong style="color:#f8fafc;font-weight:600">$1</strong>');
+    };
+
+    const answerMap = (window.__ZEN_ANSWERS = window.__ZEN_ANSWERS || {});
+    if (typeof window.copyZenAnswer !== "function") {
+      window.copyZenAnswer = function copyZenAnswer(wid) {
+        const txt = (window.__ZEN_ANSWERS && window.__ZEN_ANSWERS[wid]) || "";
+        if (!txt) return;
+        const done = () => {
+          if (typeof TOAST_MSG !== "undefined") TOAST_MSG = "Answer copied to clipboard.";
+          else window.TOAST_MSG = "Answer copied to clipboard.";
+          if (typeof render === "function") render();
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(txt).then(done).catch(done);
+        } else {
+          done();
+        }
+      };
+    }
+
+    const readonlyAnswers = projWorkers.filter(
+      (w) => w.readonly && w.status === "done" && String(w.finalAnswer || "").trim().length > 0
+    );
+    for (const w of readonlyAnswers) {
+      answerMap[w.id] = w.finalAnswer;
+    }
+
     const dotColor = needsYou > 0 ? "#f59e0b" : activeRunning > 0 ? "#38bdf8" : "#4ade80";
     const statusText = needsYou > 0
       ? (isAr ? `${needsYou} يحتاج انتباهك` : `${needsYou} needs you`)
@@ -117,17 +159,44 @@
         </div>
       ` : ""}
 
+      ${readonlyAnswers.length ? `
+        <div style="display:flex;flex-direction:column;gap:14px;margin-bottom:18px">
+          ${readonlyAnswers.map((w) => {
+            const uStr = fmtUsage(w.usage);
+            return `
+              <div class="zen-answer-card" style="padding:20px 22px;border-radius:14px;border:1px solid rgba(212,168,83,.24);background:rgba(15,23,42,.72)">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <span style="width:8px;height:8px;border-radius:999px;background:#4ade80;display:inline-block"></span>
+                    <span style="font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#d4a853">${isAr ? "إجابة جاهزة" : "Answer"}</span>
+                    <strong style="font-size:13.5px;font-weight:500">${esc(w.personaName)}</strong>
+                    <span style="font-size:11.5px;color:var(--muted)">${esc(w.cliRunner)}${uStr ? ` · ${esc(uStr)}` : ""}</span>
+                  </div>
+                  <div style="display:flex;gap:8px">
+                    <button onclick="copyZenAnswer('${esc(w.id)}')" style="font-size:11.5px;padding:4px 10px">${isAr ? "نسخ" : "Copy"}</button>
+                    <button onclick="SELECTED_AGENT_ID='${esc(w.id)}';window.ZEN_TAB='logs';DRAWER_OPEN=true;render();refreshSelectedLog()" style="font-size:11.5px;padding:4px 10px;color:var(--muted)">${isAr ? "السجل الخام" : "Raw logs"}</button>
+                  </div>
+                </div>
+                ${w.goal ? `<div style="font-size:12px;color:var(--muted);margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid rgba(148,163,184,.1)" dir="auto"><bdi dir="auto">${esc(w.goal)}</bdi></div>` : ""}
+                <div dir="auto" style="font-size:13.5px;line-height:1.8;color:#e2e8f0;white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto">${renderCalmAnswer(w.finalAnswer)}</div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      ` : ""}
+
       ${projWorkers.length ? `
         <div style="display:flex;flex-direction:column;gap:10px">
           ${projWorkers.map((w) => {
             const wDot = w.status === "running" ? "#38bdf8" : (w.status === "failed" || w.status === "blocked") ? "#f59e0b" : "#4ade80";
+            const uStr = fmtUsage(w.usage);
             return `
               <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;padding:16px 20px;border-radius:14px;border:1px solid rgba(148,163,184,.12);background:rgba(15,23,42,.55)">
                 <div style="min-width:0;flex:1">
                   <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
                     <span style="width:8px;height:8px;border-radius:999px;background:${wDot};display:inline-block;flex-shrink:0"></span>
                     <strong style="font-size:14px;font-weight:500">${esc(w.personaName)}</strong>
-                    <span style="font-size:12px;color:var(--muted)">${esc(w.cliRunner)} · ${esc(elapsed(w.startedAt))}</span>
+                    <span style="font-size:12px;color:var(--muted)">${esc(w.cliRunner)} · ${esc(elapsed(w.startedAt))}${uStr ? ` · ${esc(uStr)}` : ""}</span>
                     ${w.worktreePath ? `<span style="font-size:11px;color:#a5b4fc;opacity:.85" title="Editing a safe copy — main stays untouched until Merge">${isAr ? "فرع معزول" : "Isolated"}</span>` : ""}
                   </div>
                   <div style="font-size:12.5px;color:var(--muted);margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" dir="auto">

@@ -1,0 +1,146 @@
+{
+  "schema": "mizan-capability-router-v1",
+  "updatedAt": "2026-12-02T22:47:20.208Z",
+  "policy": {
+    "minRunsForAutoRecommendation": 5,
+    "degradedPassRateThreshold": 0.6,
+    "preferZeroCostWhenGreen": true
+  },
+  "capabilities": {
+    "deep-refactor": {
+      "description": "Multi-file architecture changes, complex refactors, and isolated git worktrees",
+      "primary": "claude-code",
+      "fallbackChain": [
+        "antigravity",
+        "codex"
+      ],
+      "cliMap": {
+        "claude-code": "claude",
+        "codex": "codex",
+        "opencode": "opencode"
+      },
+      "costTier": "pro",
+      "requiresVerifyGate": false,
+      "localStats": {
+        "runs": 0,
+        "passes": 0,
+        "passRate": null,
+        "avgDurationMs": null
+      },
+      "externalSignal": {
+        "source": "swe-bench-verified / model-registry",
+        "topModel": "claude-sonnet-4-6",
+        "lastChecked": "2026-12-02",
+        "openRouterCatalogModels": 466,
+        "openRouterFreeCodingCount": 2
+      }
+    },
+    "verify-diff": {
+      "description": "Independent read-only code review, security audit, and test verification (Builder/Verifier split)",
+      "primary": "codex",
+      "fallbackChain": [
+        "opencode",
+        "claude-code"
+      ],
+      "cliMap": {
+        "codex": "codex",
+        "opencode": "opencode",
+        "claude-code": "claude"
+      },
+      "costTier": "plus",
+      "requiresVerifyGate": false,
+      "localStats": {
+        "runs": 0,
+        "passes": 0,
+        "passRate": null,
+        "avgDurationMs": null
+      },
+      "externalSignal": {
+        "source": "model-registry",
+        "topModel": "gpt-5.3-codex",
+        "lastChecked": "2026-12-02",
+        "openRouterCatalogModels": 466,
+        "openRouterFreeCodingCount": 2
+      }
+    },
+    "boilerplate-docs": {
+      "description": "Scaffolding, docs, test fixtures, mocks, and mechanical edits ($0 offloaded, verify-gated)",
+      "primary": "opencode",
+      "fallbackChain": [
+        "codex",
+        "antigravity"
+      ],
+      "cliMap": {
+        "opencode": "opencode",
+        "codex": "codex",
+        "claude-code": "claude"
+      },
+      "costTier": "$0",
+      "requiresVerifyGate": true,
+      "localStats": {
+        "runs": 0,
+        "passes": 0,
+        "passRate": null,
+        "avgDurationMs": null
+      },
+      "externalSignal": {
+        "source": "opencode-models-live",
+        "topModel": "opencode-free-tier",
+        "lastChecked": "2026-12-02",
+        "openRouterCatalogModels": 466,
+        "openRouterFreeCodingCount": 2
+      }
+    },
+    "browser-media": {
+      "description": "Browser QA, live web automation, MCP ops, image/audio/video generation, and lead orchestration",
+      "primary": "antigravity",
+      "fallbackChain": [
+        "claude-code"
+      ],
+      "cliMap": {},
+      "costTier": "pro",
+      "requiresVerifyGate": false,
+      "localStats": {
+        "runs": 0,
+        "passes": 0,
+        "passRate": null,
+        "avgDurationMs": null
+      },
+      "externalSignal": {
+        "source": "multimodal-capability",
+        "topModel": "gemini-pro-multimodal",
+        "lastChecked": "2026-12-02",
+        "openRouterCatalogModels": 466,
+        "openRouterFreeCodingCount": 2
+      }
+    },
+    "surgical-edit": {
+      "description": "Small 1-2 file IDE edits when Cursor quota is green",
+      "primary": "cursor",
+      "fallbackChain": [
+        "antigravity",
+        "claude-code",
+        "opencode"
+      ],
+      "cliMap": {
+        "claude-code": "claude",
+        "opencode": "opencode"
+      },
+      "costTier": "entry-tight",
+      "requiresVerifyGate": false,
+      "localStats": {
+        "runs": 0,
+        "passes": 0,
+        "passRate": null,
+        "avgDurationMs": null
+      },
+      "externalSignal": {
+        "source": "quota-guarded",
+        "topModel": "cursor-ide",
+        "lastChecked": "2026-12-02",
+        "openRouterCatalogModels": 466,
+        "openRouterFreeCodingCount": 2
+      }
+    }
+  }
+}
