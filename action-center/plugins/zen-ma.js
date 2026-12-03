@@ -1,0 +1,235 @@
+/**
+ * @id zen-ma
+ * @name Zen Ma (Japanese Minimalism)
+ * Mizan Layout Plugin: Calm, low-stimulus control plane inspired by Japanese Ma (negative space).
+ */
+(function registerZenMaPlugin() {
+  if (typeof window.registerLayout !== "function") return;
+
+  window.registerLayout("zen-ma", function renderZenMa(state) {
+    const esc = window.esc || ((s) => String(s ?? ""));
+    const badge = window.badge || ((s) => `<span>${esc(s)}</span>`);
+    const isAr = (typeof LANG !== "undefined" ? LANG : localStorage.getItem("mizan_lang")) === "ar";
+    const projects = state.projects || [];
+    if (!projects.length) {
+      return `<div style="max-width:760px;margin:48px auto;text-align:center;color:var(--muted);font-size:14px">${isAr ? "لا توجد مشاريع بعد. افتح Setup لإضافة أول مشروع." : "No projects yet. Open Setup to add your first workspace."}</div>`;
+    }
+
+    let curProj = typeof SELECTED_PROJECT !== "undefined" ? SELECTED_PROJECT : window.SELECTED_PROJECT;
+    if (!curProj || !projects.some((p) => p.project === curProj)) {
+      curProj = projects[0].project;
+      if (typeof SELECTED_PROJECT !== "undefined") SELECTED_PROJECT = curProj;
+      else window.SELECTED_PROJECT = curProj;
+    }
+    const proj = projects.find((p) => p.project === curProj) || projects[0];
+    const curAgentId = typeof SELECTED_AGENT_ID !== "undefined" ? SELECTED_AGENT_ID : window.SELECTED_AGENT_ID;
+    const curLogText = typeof LAST_LOG_TEXT !== "undefined" ? LAST_LOG_TEXT : window.LAST_LOG_TEXT;
+    const curToast = typeof TOAST_MSG !== "undefined" ? TOAST_MSG : window.TOAST_MSG;
+    const curWtDiff = typeof WT_DIFF_PREVIEW !== "undefined" ? WT_DIFF_PREVIEW : window.WT_DIFF_PREVIEW;
+    const tab = window.ZEN_TAB || "now"; // now | tasks | logs
+
+    const projWorkers = (state.missionWorkers || []).filter(
+      (w) => String(w.project || "").toLowerCase() === proj.project.toLowerCase()
+    );
+    const projWorktrees = (state.projectWorktrees?.[proj.project] || []).filter(
+      (wt) => (wt.commitsAhead || 0) > 0 || (wt.dirtyCount || 0) > 0
+    );
+    const projDecisions = (state.decisions?.items || []).filter(
+      (d) =>
+        d.status === "pending" &&
+        (String(d.project || "").toLowerCase() === proj.project.toLowerCase() ||
+          (proj.project.toLowerCase().includes("venture") && String(d.project || "").toLowerCase() === "brain-v2"))
+    );
+
+    const board = state.projectBoards?.[proj.project] || { phases: [] };
+    let totalTasks = 0;
+    let doneTasks = 0;
+    const openTasks = [];
+    for (const ph of board.phases || []) {
+      for (const tk of ph.tasks || []) {
+        totalTasks++;
+        if (tk.status === "done") doneTasks++;
+        else openTasks.push({ phaseId: ph.id, phaseName: ph.name, ...tk });
+      }
+    }
+
+    const failedOrBlocked = projWorkers.filter((w) => w.status === "failed" || w.status === "blocked").length;
+    const needsYou = projDecisions.length + failedOrBlocked;
+    const pct = totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
+    const activeRunning = projWorkers.filter((w) => w.status === "running").length;
+
+    const elapsed = (iso) => {
+      if (!iso) return "";
+      const sec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+      if (sec < 60) return `${sec}s`;
+      const m = Math.floor(sec / 60);
+      return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
+    };
+
+    const dotColor = needsYou > 0 ? "#f59e0b" : activeRunning > 0 ? "#38bdf8" : "#4ade80";
+    const statusText = needsYou > 0
+      ? (isAr ? `${needsYou} يحتاج انتباهك` : `${needsYou} needs you`)
+      : activeRunning > 0
+        ? (isAr ? `${activeRunning} يعمل بهدوء الآن` : `${activeRunning} working quietly`)
+        : (isAr ? "كل شيء هادئ وسليم" : "All clear");
+
+    const nowHtml = `
+      ${projDecisions.length ? `
+        <div style="padding:18px 20px;border-radius:14px;border:1px solid rgba(245,158,11,.28);background:rgba(245,158,11,.05);margin-bottom:18px">
+          <div style="font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:#fbbf24;margin-bottom:10px">${isAr ? "قرار مطلوب" : "Decision Needed"}</div>
+          ${projDecisions.map((d) => `
+            <div style="padding:8px 0">
+              <div style="font-size:14px;font-weight:500;margin-bottom:4px" dir="auto"><bdi dir="auto">${esc(d.title)}</bdi></div>
+              ${d.context ? `<div style="font-size:12.5px;color:var(--muted);margin-bottom:10px" dir="auto"><bdi dir="auto">${esc(d.context)}</bdi></div>` : ""}
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                ${(d.options || []).map((opt) => `<button class="primary" onclick="resolveDecision('${esc(d.id)}',${JSON.stringify(opt).replace(/"/g, "&quot;")})"><bdi dir="auto">${esc(opt)}</bdi></button>`).join("")}
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      ` : ""}
+
+      ${projWorktrees.length ? `
+        <div style="padding:18px 20px;border-radius:14px;border:1px solid rgba(74,222,128,.25);background:rgba(74,222,128,.04);margin-bottom:18px">
+          <div style="font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:#86efac;margin-bottom:10px">${isAr ? "جاهز للمراجعة والدمج" : "Ready to Review"}</div>
+          ${projWorktrees.map((wt) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:6px 0">
+              <div dir="auto" style="font-size:13.5px">
+                <strong><bdi dir="ltr">${esc(wt.branch)}</bdi></strong>
+                <span style="color:var(--muted);margin-inline-start:8px;font-size:12px">${wt.commitsAhead || 0} commit(s)${wt.dirtyCount ? ` · ${wt.dirtyCount} edited` : ""}</span>
+              </div>
+              <div style="display:flex;gap:8px">
+                <button onclick="inspectWorktreeDiff(${JSON.stringify(proj.project).replace(/"/g, "&quot;")},'${esc(wt.id)}')">${isAr ? "مراجعة" : "Diff"}</button>
+                <button class="primary" onclick="mergeWorktreeUi(${JSON.stringify(proj.project).replace(/"/g, "&quot;")},'${esc(wt.id)}')">${isAr ? "دمج" : "Merge"}</button>
+                <button onclick="discardWorktreeUi(${JSON.stringify(proj.project).replace(/"/g, "&quot;")},'${esc(wt.id)}')" style="color:var(--muted)">${isAr ? "حذف" : "Discard"}</button>
+              </div>
+            </div>
+          `).join("")}
+          ${curWtDiff && curWtDiff.project === proj.project ? `
+            <div style="margin-top:12px;border-top:1px solid rgba(148,163,184,.14);padding-top:10px">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                <span style="font-size:12px;color:var(--muted)">${esc(curWtDiff.branch || curWtDiff.id)}</span>
+                <button onclick="WT_DIFF_PREVIEW=null;render()">&times;</button>
+              </div>
+              <pre class="log-box" style="max-height:220px;overflow:auto;margin:0">${curWtDiff.loading ? "Loading diff..." : esc(curWtDiff.diff || "")}</pre>
+            </div>
+          ` : ""}
+        </div>
+      ` : ""}
+
+      ${projWorkers.length ? `
+        <div style="display:flex;flex-direction:column;gap:10px">
+          ${projWorkers.map((w) => {
+            const wDot = w.status === "running" ? "#38bdf8" : (w.status === "failed" || w.status === "blocked") ? "#f59e0b" : "#4ade80";
+            return `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;padding:16px 20px;border-radius:14px;border:1px solid rgba(148,163,184,.12);background:rgba(15,23,42,.55)">
+                <div style="min-width:0;flex:1">
+                  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                    <span style="width:8px;height:8px;border-radius:999px;background:${wDot};display:inline-block;flex-shrink:0"></span>
+                    <strong style="font-size:14px;font-weight:500">${esc(w.personaName)}</strong>
+                    <span style="font-size:12px;color:var(--muted)">${esc(w.cliRunner)} · ${esc(elapsed(w.startedAt))}</span>
+                    ${w.worktreePath ? `<span style="font-size:11px;color:#a5b4fc;opacity:.85" title="Editing a safe copy — main stays untouched until Merge">${isAr ? "فرع معزول" : "Isolated"}</span>` : ""}
+                  </div>
+                  <div style="font-size:12.5px;color:var(--muted);margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" dir="auto">
+                    <bdi dir="auto">${esc(w.blockerReason || w.lastSnippet || w.goal || w.status)}</bdi>
+                  </div>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;flex-shrink:0">
+                  ${badge(w.status)}
+                  <button onclick="SELECTED_AGENT_ID='${esc(w.id)}';window.ZEN_TAB='logs';DRAWER_OPEN=true;render();refreshSelectedLog()" style="font-size:12px;padding:5px 12px">${isAr ? "السجل" : "Logs"}</button>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      ` : `
+        <div style="padding:44px 24px;text-align:center;border-radius:16px;border:1px dashed rgba(148,163,184,.16);background:rgba(15,23,42,.3)">
+          <div style="font-size:15px;color:var(--text);font-weight:400;margin-bottom:6px">${isAr ? `الوضع هادئ على ${esc(proj.project)}` : `Quiet on ${esc(proj.project)}`}</div>
+          <div style="font-size:12.5px;color:var(--muted);margin-bottom:18px">${isAr ? "لا يوجد وكلاء يعملون حالياً. اطلق مهمة جديدة في فرع معزول آمن." : "No active agents right now. Launch a scoped task in an isolated branch."}</div>
+          <button class="gold" onclick="openMissionModal()" style="padding:8px 18px">${isAr ? "+ تشغيل وكيل" : "+ Launch Worker"}</button>
+        </div>
+      `}
+    `;
+
+    const tasksHtml = `
+      <div style="display:flex;gap:8px;margin-bottom:16px">
+        <input id="newTaskInput" dir="auto" type="text" style="flex:1;padding:10px 14px;border-radius:10px" placeholder="${isAr ? "أضف مهمة جديدة..." : "Add a focused task..."}" onkeydown="if(event.key==='Enter')addProjectTask()" />
+        <button class="primary" onclick="addProjectTask()">${isAr ? "إضافة" : "Add"}</button>
+      </div>
+      ${openTasks.length ? `
+        <div style="display:flex;flex-direction:column;gap:8px">
+          ${openTasks.map((tk) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;border-radius:12px;border:1px solid rgba(148,163,184,.12);background:rgba(15,23,42,.45)">
+              <div dir="auto" style="font-size:13.5px"><bdi dir="auto">${esc(tk.title)}</bdi><div style="font-size:11.5px;color:var(--muted);margin-top:2px">${esc(tk.phaseName)}</div></div>
+              <button onclick="cycleProjectTask('${esc(tk.phaseId)}','${esc(tk.id)}','${esc(tk.status)}')">${badge(tk.status)}</button>
+            </div>
+          `).join("")}
+        </div>
+      ` : `<div style="padding:32px;text-align:center;color:var(--muted);font-size:13px">${isAr ? `لا توجد مهام مفتوحة (${doneTasks} مكتمل).` : `No open tasks (${doneTasks} completed).`}</div>`}
+    `;
+
+    const logsHtml = `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
+        ${projWorkers.length ? projWorkers.map((w) => `
+          <button class="agent-tab ${w.id === curAgentId ? "active" : ""}" onclick="selectAgent('${esc(w.id)}')">
+            <bdi dir="auto">${esc(w.personaName)}</bdi> ${badge(w.status)}
+          </button>
+        `).join("") : `<span style="font-size:12.5px;color:var(--muted)">${isAr ? "لا توجد سجلات وكلاء نشطة." : "No active worker logs."}</span>`}
+      </div>
+      <div id="liveLogScreen" class="log-screen" style="min-height:240px;border-radius:12px;border:1px solid rgba(148,163,184,.14)">${typeof renderBidiLogHtml === "function" ? renderBidiLogHtml(curLogText || "Select a worker above to inspect logs.") : esc(curLogText || "")}</div>
+      ${curAgentId ? `
+        <div class="intervene-bar" style="margin-top:10px;border-radius:12px">
+          <button onclick="workerControl('pause')">${isAr ? "إيقاف مؤقت" : "Pause"}</button>
+          <button class="primary" onclick="workerControl('resume')">${isAr ? "استكمال" : "Resume"}</button>
+          <button class="danger" onclick="workerControl('kill')">${isAr ? "إنهاء" : "Stop"}</button>
+          <input id="agentInputBox" dir="auto" type="text" placeholder="${isAr ? "أرسل توجيهاً للوكيل..." : "Send guidance..."}" onkeydown="if(event.key==='Enter')sendAgentInput()" />
+          <button class="gold" onclick="sendAgentInput()">${isAr ? "إرسال" : "Send"}</button>
+        </div>
+      ` : ""}
+    `;
+
+    return `
+      <div style="max-width:840px;margin:8px auto 32px;padding:0 8px">
+        <!-- Quiet Project Pills -->
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:22px;padding-bottom:14px;border-bottom:1px solid rgba(148,163,184,.1)">
+          ${projects.map((p) => {
+            const active = p.project === proj.project;
+            return `<button onclick="selectProject(${JSON.stringify(p.project).replace(/"/g, "&quot;")})" style="padding:6px 14px;border-radius:999px;font-size:12.5px;border:1px solid ${active ? "rgba(212,168,83,.55)" : "rgba(148,163,184,.14)"};background:${active ? "rgba(212,168,83,.12)" : "transparent"};color:${active ? "#f8fafc" : "var(--muted)"}"><bdi dir="auto">${esc(p.project)}</bdi></button>`;
+          }).join("")}
+        </div>
+
+        ${curToast ? `
+          <div style="padding:10px 14px;border-radius:10px;margin-bottom:16px;border:1px solid rgba(74,222,128,.3);background:rgba(74,222,128,.06);display:flex;justify-content:space-between;align-items:center;font-size:12.5px">
+            <span><bdi dir="auto">${esc(curToast)}</bdi></span>
+            <button onclick="TOAST_MSG='';render()">&times;</button>
+          </div>
+        ` : ""}
+
+        <!-- Minimal Hero Header -->
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px">
+          <div>
+            <h2 style="margin:0 0 6px;font-size:22px;font-weight:500;letter-spacing:-.01em"><bdi dir="auto">${esc(proj.project)}</bdi></h2>
+            <div style="display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted)">
+              <span style="display:inline-flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:999px;background:${dotColor};display:inline-block"></span>${esc(statusText)}</span>
+              ${totalTasks > 0 ? `<span>· ${doneTasks}/${totalTasks} (${pct}%)</span>` : ""}
+            </div>
+          </div>
+          <button class="gold" onclick="openMissionModal()" style="padding:9px 18px;border-radius:10px;font-size:13px">${isAr ? "+ تشغيل وكيل" : "+ Launch"}</button>
+        </div>
+
+        <!-- 3-Word Quiet Sub-Navigation -->
+        <div style="display:flex;gap:18px;align-items:center;margin-bottom:20px;border-bottom:1px solid rgba(148,163,184,.1);padding-bottom:10px">
+          ${[
+            ["now", isAr ? "الآن" : "Now"],
+            ["tasks", `${isAr ? "المهام" : "Tasks"}${openTasks.length ? ` (${openTasks.length})` : ""}`],
+            ["logs", `${isAr ? "السجلات" : "Logs"}${projWorkers.length ? ` (${projWorkers.length})` : ""}`],
+          ].map(([id, label]) => `
+            <button onclick="window.ZEN_TAB='${id}';${id === "logs" ? "DRAWER_OPEN=true;" : ""}render();${id === "logs" ? "refreshSelectedLog();" : ""}" style="background:none;border:none;padding:4px 2px;font-size:13.5px;cursor:pointer;color:${tab === id ? "#f8fafc" : "var(--muted)"};border-bottom:2px solid ${tab === id ? "#d4a853" : "transparent"};border-radius:0">${esc(label)}</button>
+          `).join("")}
+        </div>
+
+        ${tab === "now" ? nowHtml : tab === "tasks" ? tasksHtml : logsHtml}
+      </div>
+    `;
+  });
+})();

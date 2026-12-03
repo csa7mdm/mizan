@@ -377,10 +377,12 @@ function discoverClaudeCodeSessions(projects, cutoffMs) {
   return out;
 }
 
+const SESSION_WINDOW_MS = Number(process.env.MIZAN_SESSION_WINDOW_MS || 15 * 60 * 1000);
+
 function discoverLiveSessions(projects) {
   const now = Date.now();
   if (discoveryCache.ts && now - discoveryCache.ts < 4000) return discoveryCache.sessions;
-  const cutoffMs = now - 6 * 3600 * 1000; // last 6 hours
+  const cutoffMs = now - SESSION_WINDOW_MS;
   const sessions = [
     ...discoverAntigravitySessions(projects, cutoffMs),
     ...discoverClaudeCodeSessions(projects, cutoffMs),
@@ -390,8 +392,17 @@ function discoverLiveSessions(projects) {
 }
 
 function mergeSessions(stored, discovered) {
+  const now = Date.now();
   const byId = new Map();
-  for (const s of stored || []) byId.set(s.id, s);
+  for (const s of stored || []) {
+    const id = String(s.id || "");
+    if (id.startsWith("W-") && !ACTIVE_WORKERS.has(id)) continue;
+    if ((id.startsWith("CC-") || id.startsWith("AG-")) && s.updatedAt) {
+      const age = now - Date.parse(s.updatedAt);
+      if (Number.isFinite(age) && age > SESSION_WINDOW_MS) continue;
+    }
+    byId.set(id, s);
+  }
   for (const d of discovered || []) {
     const existing = byId.get(d.id);
     if (!existing || Date.parse(d.updatedAt) >= Date.parse(existing.updatedAt || 0)) {
@@ -957,8 +968,15 @@ function computeNeedsAttention(liveSessions, decisions, workers) {
   const seen = new Set();
   const ALERT_STATUSES = new Set(["waiting_input", "blocked", "stalled"]);
 
+  const activeClaudeProjects = new Set(
+    (workers || [])
+      .filter((w) => w.cliRunner === "claude")
+      .map((w) => String(w.project || "").toLowerCase())
+  );
+
   for (const s of liveSessions?.sessions || []) {
     if (!ALERT_STATUSES.has(s.status)) continue;
+    if (String(s.id || "").startsWith("CC-") && activeClaudeProjects.has(String(s.project || "").toLowerCase())) continue;
     seen.add(s.id);
     const reason = s.blockerReason || s.currentTask || s.status;
     alerts.push({
@@ -1262,7 +1280,7 @@ function resolveCodexExecutable() {
     try {
       const out = execFileSync(
         "powershell",
-        ["-NoProfile", "-Command", "$p=(Get-AppxPackage OpenAI.Codex -ErrorAction SilentlyContinue | Select-Object -First 1).InstallLocation; if($p){Get-ChildItem -Path $p -Filter codex.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName}"],
+        ["-NoProfile", "-Command", "$p=(Get-AppxPackage OpenAI.Codex -ErrorAction SilentlyContinue | Select-Object -First 1).InstallLocation; if($p){$r=Join-Path $p 'app\\resources\\codex.exe'; if(Test-Path $r){$r} else {Get-ChildItem -Path $p -Filter codex.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1 -ExpandProperty FullName}}"],
         { encoding: "utf8", timeout: 3000, windowsHide: true }
       ).trim();
       if (out && fs.existsSync(out)) {
@@ -1277,24 +1295,30 @@ function resolveCodexExecutable() {
   return cachedCodexBin;
 }
 
-function buildCliCommand(cliRunner, promptText, cwd) {
+function buildCliCommand(cliRunner, promptText, cwd, opts = {}) {
   const isWin = process.platform === "win32";
+  const allowEdits = Boolean(opts.isWorktree) && !Boolean(opts.readonly);
   if (cliRunner === "opencode") {
-    return { cmd: isWin ? "opencode.cmd" : "opencode", args: ["run", promptText], cwd, shell: isWin };
+    const safePrompt = isWin ? promptText.replace(/\r?\n+/g, " ").replace(/\s+/g, " ").trim() : promptText;
+    return { cmd: isWin ? "opencode.cmd" : "opencode", args: ["run", safePrompt], cwd, shell: isWin, closeStdin: true };
   }
   if (cliRunner === "codex") {
     const cx = resolveCodexExecutable();
-    return { cmd: cx.cmd, args: ["exec", promptText], cwd, shell: cx.shell };
+    const extra = allowEdits
+      ? ["-s", "workspace-write", "--skip-git-repo-check"]
+      : ["-s", "read-only", "--skip-git-repo-check"];
+    return { cmd: cx.cmd, args: ["exec", ...extra, promptText], cwd, shell: cx.shell, closeStdin: true };
   }
   if (cliRunner === "claude") {
     const addDirArgs = [];
     for (const d of getAllowedReadDirs()) {
       addDirArgs.push("--add-dir", d);
     }
-    return { cmd: "claude", args: [...addDirArgs, "-p", promptText], cwd, shell: false };
+    const permArgs = allowEdits ? ["--permission-mode", "acceptEdits"] : [];
+    return { cmd: "claude", args: [...addDirArgs, ...permArgs, "-p", promptText], cwd, shell: false, closeStdin: true };
   }
   if (cliRunner === "ollama") {
-    return { cmd: "ollama", args: ["run", "qwen2.5-coder:7b", promptText], cwd, shell: false };
+    return { cmd: "ollama", args: ["run", "qwen2.5-coder:7b", promptText], cwd, shell: false, closeStdin: true };
   }
   if (cliRunner === "mock-echo" && process.env.BRAIN_AC_TEST_MOCK_ARENA === "1") {
     return {
@@ -2514,7 +2538,7 @@ const server = http.createServer(async (req, res) => {
           wtInfo = useWorktree ? createIsolatedWorktree(projectPath, workerId) : null;
           const runCwd = wtInfo ? wtInfo.worktreePath : projectPath;
           const fullPrompt = `${persona.promptPrefix}\n\nProject: ${project}\nMission Goal: ${goal}\nAllocated Port Block: ${portBlock.range} (use MIZAN_PORT=${portBlock.base})\nRules: Stay strictly within scope. Report concrete output concisely.`;
-          const spec = buildCliCommand(persona.cliRunner, fullPrompt, runCwd);
+          const spec = buildCliCommand(persona.cliRunner, fullPrompt, runCwd, { isWorktree: Boolean(wtInfo), readonly: Boolean(persona.readonly) });
           if (!spec) {
             throw new Error(`Unsupported CLI runner: ${persona.cliRunner}`);
           }
@@ -2538,8 +2562,11 @@ const server = http.createServer(async (req, res) => {
             windowsHide: true,
             stdio: ["pipe", "pipe", "pipe"],
           });
-          proc.stdout.pipe(outStream);
-          proc.stderr.pipe(outStream);
+          if (spec.closeStdin && proc.stdin) {
+            try { proc.stdin.end(); } catch {}
+          }
+          proc.stdout.pipe(outStream, { end: false });
+          proc.stderr.pipe(outStream, { end: false });
 
           const nowMs = Date.now();
           const nowIso = new Date(nowMs).toISOString();
@@ -2588,7 +2615,10 @@ const server = http.createServer(async (req, res) => {
                   break;
                 }
               }
-              if (/(?:error|exception|failed|typeerror|syntaxerror|eaddrinuse|err_)/i.test(line)) {
+              if (
+                /(?:error|exception|failed|typeerror|syntaxerror|eaddrinuse|err_)/i.test(line) &&
+                !/(?:failed to load skill|codex_core::session|experimentalwarning|deprecationwarning)/i.test(line)
+              ) {
                 const count = (worker.errorCounts.get(norm) || 0) + 1;
                 worker.errorCounts.set(norm, count);
                 if (count >= LOOP_ERROR_THRESHOLD) {
@@ -2636,7 +2666,9 @@ const server = http.createServer(async (req, res) => {
                 summary: `${persona.name} exited with code ${code}${worker.lastSnippet ? `: ${worker.lastSnippet}` : ""}`,
               });
             }
-            outStream.end(`\n=== EXITED code=${code} at ${new Date().toISOString()} ===\n`);
+            if (!outStream.writableEnded) {
+              outStream.end(`\n=== EXITED code=${code} at ${new Date().toISOString()} ===\n`);
+            }
             if (worker.status !== "blocked" && worker.status !== "stopped") {
               updateLiveSession({
                 id: workerId,
@@ -2657,7 +2689,9 @@ const server = http.createServer(async (req, res) => {
             worker.exitCode = -1;
             worker.blockerReason = `Spawn error: ${err.message}`;
             worker.lastSnippet = err.message;
-            outStream.end(`\n=== SPAWN ERROR: ${err.message} ===\n`);
+            if (!outStream.writableEnded) {
+              outStream.end(`\n=== SPAWN ERROR: ${err.message} ===\n`);
+            }
             updateLiveSession({
               id: workerId,
               project,

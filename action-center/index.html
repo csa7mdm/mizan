@@ -599,6 +599,7 @@
 
     let TOAST_MSG = "";
     let TOAST_KIND = "info";
+    let ALERTS_EXPANDED = false;
     function showToast(msg, kind = "info") {
       TOAST_MSG = msg;
       TOAST_KIND = kind;
@@ -946,6 +947,10 @@
             ACTIVE_LAYOUT = saved;
             if (sel) sel.value = saved;
             if (STATE) render();
+          } else if (!saved && p.id === "zen-ma" && window.MizanLayouts["zen-ma"]) {
+            ACTIVE_LAYOUT = "zen-ma";
+            if (sel) sel.value = "zen-ma";
+            if (STATE) render();
           }
         };
         document.body.appendChild(s);
@@ -1226,6 +1231,7 @@
           ...(projNode.sessions || [])
             .filter((s) => !projWorkers.some((w) => w.id === s.id))
             .filter((s) => !(hasClaudeWorker && s.agentId === "claude-code" && (String(s.id || "").startsWith("CC-") || s.branch === "live-cc")))
+            .filter((s) => !(projWorkers.length > 0 && (s.status === "done" || s.status === "idle" || s.status === "stalled")))
             .map((s) => ({ id: s.id, label: s.role || s.agentName || s.agentId, tooltip: s.currentTask || "", status: s.status, tool: s.lastTool || s.branch || "", isWorker: false })),
         ];
         const receipt = state.projectReceipts?.[proj.project] || null;
@@ -1314,7 +1320,7 @@
 
               ${(() => {
                 const pct = totalTasksCount > 0 ? Math.round((completedCount / totalTasksCount) * 100) : 0;
-                const readyWt = projWorktrees.find((wt) => (wt.commitsAhead || 0) > 0 || (wt.dirtyCount || 0) > 0) || projWorktrees[0];
+                const readyWt = projWorktrees.find((wt) => (wt.commitsAhead || 0) > 0 || (wt.dirtyCount || 0) > 0);
                 const blockerCount = projDecisions.length + projWorkers.filter((w) => w.status === "failed" || w.status === "blocked").length;
                 return `
                   <div class="card" style="margin-bottom:12px;border-color:rgba(56,189,248,.28);background:linear-gradient(135deg,rgba(15,23,42,.95),rgba(17,24,39,.92))">
@@ -1761,17 +1767,19 @@
       document.title = alerts.length ? `[${alerts.length}!] ${t("brand")}` : t("brand");
       document.getElementById("metaLine").textContent = t("liveMeta", STATE.brain?.projectCount || 0, new Date(STATE.serverTime).toLocaleTimeString());
 
-      // Zero-noise exception banner
+      // Zero-noise exception banner (collapsed by default when > 1 alert for calm UX)
+      const showAlertItems = alerts.length <= 1 || ALERTS_EXPANDED;
       document.getElementById("attentionWrap").innerHTML = alerts.length
         ? `<div class="attention-banner">
              <div class="attention-head">
                <span>${esc(t("needsAttention"))} (${alerts.length})</span>
                <div style="display:flex;gap:8px;align-items:center">
                  <span style="font-weight:400;font-size:11px;color:#fecaca">${esc(t("needsAttentionSub"))}</span>
+                 ${alerts.length > 1 ? `<button onclick="ALERTS_EXPANDED=!ALERTS_EXPANDED;render()">${ALERTS_EXPANDED ? (LANG === "ar" ? "إخفاء التفاصيل" : "Collapse") : (LANG === "ar" ? "عرض الكل" : "Show Details")}</button>` : ""}
                  ${alerts.filter((a) => a.kind !== "decision").length > 1 ? `<button onclick="clearAllBlockers()">${esc(t("dismissAll"))}</button>` : ""}
                </div>
              </div>
-             <div class="attention-list">
+             ${showAlertItems ? `<div class="attention-list">
                ${alerts.map((a) => `
                  <div class="attention-item" style="flex-direction:column;align-items:stretch;gap:7px">
                    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
@@ -1790,7 +1798,7 @@
                    ` : ""}
                  </div>
                `).join("")}
-             </div>
+             </div>` : ""}
            </div>`
         : "";
 
