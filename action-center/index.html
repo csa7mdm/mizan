@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Mizan — Aperture Control Plane</title>
+  <title>Mizan: Aperture Control Plane</title>
   <style>
     :root {
       --bg: #080d16;
@@ -229,7 +229,7 @@
       <div class="brand">
         <div class="logo">M</div>
         <div>
-          <h1 id="brandTitle">Mizan &mdash; Aperture Control Plane</h1>
+          <h1 id="brandTitle">Mizan: Aperture Control Plane</h1>
           <div class="sub"><span class="pulse-dot"></span><span id="metaLine">Connecting...</span></div>
         </div>
       </div>
@@ -306,7 +306,7 @@
       <h3>Security, Remote MCP &amp; Push Alerts</h3>
       <div id="secInfo" style="font-size:12px;color:var(--muted);margin-bottom:10px"></div>
       <div class="modal-fields">
-        <label style="font-size:12px;color:var(--muted)">Optional Push Webhook (e.g. <code>https://ntfy.sh/your-topic</code> — sends only ID/project/reason):</label>
+        <label style="font-size:12px;color:var(--muted)">Optional Push Webhook (e.g. <code>https://ntfy.sh/your-topic</code>, sends only ID/project/reason):</label>
         <input id="webhookInput" type="url" placeholder="https://ntfy.sh/..." />
       </div>
       <div class="modal-actions">
@@ -370,10 +370,12 @@
     let ACTIVITY_FILTER = "";
     let KB_QUERY = "";
     let KB_HITS = [];
+    let SWITCHBOARD_STATE = null;
+    let SWITCHBOARD_BUSY = false;
 
     const I18N = {
       en: {
-        brand: "Mizan — Aperture Control Plane",
+        brand: "Mizan: Aperture Control Plane",
         modeOperate: "Operate",
         modeArena: "Arena (Models)",
         modeOps: "Fleet & Ops",
@@ -426,7 +428,7 @@
         selectAgentHint: "Select an agent tab or launch a worker to stream live output.",
       },
       ar: {
-        brand: "ميزان — غرفة التحكم والعمليات",
+        brand: "ميزان: غرفة التحكم والعمليات",
         modeOperate: "التشغيل والمشاريع",
         modeArena: "ساحة الموديلات",
         modeOps: "الأسطول والقرارات",
@@ -473,7 +475,7 @@
         broadcastBtn: "بث للكل",
         clearActive: "امسح التوجيه",
         pendingDecisions: (n) => `قرارات مستنية اعتمادك (${n})`,
-        noPendingDecs: "مفيش قرارات معلّقة — كله تمام.",
+        noPendingDecs: "مفيش قرارات معلّقة، كله تمام.",
         diagnostics: "فحص وتشخيص النظام",
         liveMeta: (n, t) => `متصل | ${n} مشاريع | آخر تحديث ${t}`,
         selectAgentHint: "اختار تاب وكيل فوق أو شغّل وكيل جديد عشان تشوف اللوج المباشر.",
@@ -584,7 +586,76 @@
       ["operate", "arena", "ops"].forEach((x) => {
         document.getElementById("mode" + x[0].toUpperCase() + x.slice(1)).classList.toggle("active", x === m);
       });
+      if (m === "ops" && !SWITCHBOARD_STATE) loadSwitchboardUi();
       render();
+    }
+
+    async function loadSwitchboardUi() {
+      if (SWITCHBOARD_BUSY) return;
+      SWITCHBOARD_BUSY = true;
+      try {
+        const r = await api("/api/optimizer/state");
+        if (r && r.ok) SWITCHBOARD_STATE = r;
+      } catch (e) {
+        showToast("Switchboard load failed: " + e.message, "warn");
+      } finally {
+        SWITCHBOARD_BUSY = false;
+        render();
+      }
+    }
+
+    async function toggleMcpUi(agent, mcp, enabled) {
+      try {
+        const r = await api("/api/mcps/toggle", { method: "POST", body: JSON.stringify({ agent, mcp, enabled }) });
+        if (r && r.state) SWITCHBOARD_STATE = { ok: true, ...r.state };
+        showToast(`${mcp} (${agent}) → ${enabled ? "ON" : "OFF"}`, "ok");
+      } catch (e) {
+        showToast("MCP toggle failed: " + e.message, "warn");
+      }
+      render();
+    }
+
+    async function toggleSkillUi(skill, action, sync = false) {
+      try {
+        const r = await api("/api/skills/toggle", { method: "POST", body: JSON.stringify({ skill, action, sync }) });
+        if (r && r.state) SWITCHBOARD_STATE = { ok: true, ...r.state };
+        showToast(action === "sync" ? "Synced skills & rules to all 5 agents" : `Skill ${skill} → ${action}`, "ok");
+      } catch (e) {
+        showToast("Skill action failed: " + e.message, "warn");
+      }
+      render();
+    }
+
+    function jumpToRunningAgent(projectName, agentId) {
+      if (projectName) SELECTED_PROJECT = projectName;
+      SELECTED_AGENT_ID = agentId || null;
+      DRAWER_OPEN = true;
+      LAST_LOG_TEXT = "";
+      render();
+    }
+
+    async function sendZenQuickPrompt() {
+      const inp = document.getElementById("zenQuickInput");
+      const text = (inp?.value || "").trim();
+      if (!text) return;
+      const selVal = document.getElementById("zenQuickModel")?.value || "claude:haiku";
+      const [cliOverride, modelOverride] = selVal.split(":");
+      inp.value = "";
+      {
+        const res = await api("/api/missions/launch", {
+          method: "POST",
+          body: JSON.stringify({
+            project: SELECTED_PROJECT || "Personal Venture OS",
+            goal: text,
+            personaIds: ["architect-lead"],
+            cliOverride: cliOverride || "claude",
+            modelOverride: modelOverride || "",
+          }),
+        });
+        if (res?.launched?.[0]?.id) { SELECTED_AGENT_ID = res.launched[0].id; window.ZEN_TAB = "now"; }
+        showToast(LANG === "ar" ? `تم الإرسال إلى ${cliOverride}${modelOverride ? "/" + modelOverride : ""}` : `Sent to ${cliOverride}${modelOverride ? "/" + modelOverride : ""}`, "ok");
+      }
+      await refreshState();
     }
 
     function switchLayout(id) {
@@ -725,10 +796,41 @@
       const text = (inp?.value || "").trim();
       if (!text || !SELECTED_AGENT_ID) return;
       inp.value = "";
-      await api("/api/missions/input", {
-        method: "POST",
-        body: JSON.stringify({ id: SELECTED_AGENT_ID, project: SELECTED_PROJECT, text }),
-      });
+      const selVal = document.getElementById("agentModelSelect")?.value || window.ZEN_MODEL || "claude:haiku";
+      const isSpawnedWorker = (STATE?.missionWorkers || []).some((w) => w.id === SELECTED_AGENT_ID);
+      if (isSpawnedWorker) {
+        await api("/api/missions/input", {
+          method: "POST",
+          body: JSON.stringify({ id: SELECTED_AGENT_ID, project: SELECTED_PROJECT, text }),
+        });
+      } else {
+        // External IDE sessions
+        const [cliOverride, modelOverride] = selVal.split(":");
+        const isClaudeSess = String(SELECTED_AGENT_ID || "").startsWith("CLD-");
+        const resumeSessionId = isClaudeSess ? String(SELECTED_AGENT_ID).replace(/^CLD-/, "") : "";
+        const res = await api("/api/missions/launch", {
+          method: "POST",
+          body: JSON.stringify({
+            project: SELECTED_PROJECT || "Personal Venture OS",
+            goal: text,
+            personaIds: ["architect-lead"],
+            cliOverride: cliOverride || "claude",
+            modelOverride: modelOverride || "",
+            resumeSessionId,
+            sourceSessionId: SELECTED_AGENT_ID,
+          }),
+        });
+        if (res?.launched?.[0]?.id) {
+          SELECTED_AGENT_ID = res.launched[0].id;
+          window.ZEN_TAB = "now";
+        }
+        showToast(
+          LANG === "ar"
+            ? `تم إرسال سؤالك عبر ${cliOverride}${modelOverride ? "/" + modelOverride : ""} ${resumeSessionId ? "(نفس الـ Context!)" : "(Context Bridge)"} — الرد هيظهر هنا في كارت منسّق!`
+            : `Sent via ${cliOverride}${modelOverride ? "/" + modelOverride : ""} ${resumeSessionId ? "(resumed context!)" : "(Context Bridge)"} — formatted answer arriving in Now!`,
+          "ok"
+        );
+      }
       await refreshSelectedLog();
       await refreshState();
     }
@@ -1263,7 +1365,7 @@
           ...projWorkers.map((w) => ({
             id: w.id,
             label: `${w.personaName} (${w.cliRunner})${w.worktreePath ? " · Isolated Branch" : ""}`,
-            tooltip: w.worktreePath ? "Editing a safe copy — your main branch stays untouched until you click Merge." : (w.portRange ? `Port block :${w.portRange}` : ""),
+            tooltip: w.worktreePath ? "Editing a safe copy, your main branch stays untouched until you click Merge." : (w.portRange ? `Port block :${w.portRange}` : ""),
             status: w.status,
             tool: w.cliRunner,
             isWorker: true,
@@ -1277,7 +1379,7 @@
         const receipt = state.projectReceipts?.[proj.project] || null;
         const receiptBadgeHtml = receipt
           ? receipt.stale
-            ? `<span class="badge b-yellow" title="${esc(receipt.staleReason || "Modified after verification")}">${LANG === "ar" ? "الفحص قديم (تعدّل بعده)" : "STALE — EDITED AFTER VERIFY"}</span>`
+            ? `<span class="badge b-yellow" title="${esc(receipt.staleReason || "Modified after verification")}">${LANG === "ar" ? "الفحص قديم (تعدّل بعده)" : "STALE: EDITED AFTER VERIFY"}</span>`
             : `<span class="badge ${receipt.effectiveVerdict === "FAIL" ? "b-red" : "b-green"}" title="SHA ${esc((receipt.diffHash || "").slice(0, 10))} | ${esc(receipt.reviewer || "")}">${LANG === "ar" ? "مفحوص: " : "VERIFIED: "}${esc(receipt.effectiveVerdict)}</span>`
           : "";
         const lint = proj.agentsLint || null;
@@ -1328,7 +1430,52 @@
         const projWorktrees = state.projectWorktrees?.[proj.project] || [];
         const blockersByProj = new Set((state.needsAttention || []).map((a) => a.project));
 
+        // Unified "Running Now Across All Projects & Ports" strip
+        const liveSessionsAll = state.liveSessions?.sessions || [];
+        const allRunningNow = [
+          ...(state.missionWorkers || [])
+            .filter((w) => ["running", "paused", "stalled", "blocked"].includes(String(w.status || "").toLowerCase()))
+            .map((w) => ({
+              id: w.id,
+              project: w.project || "Unknown",
+              label: w.personaName || w.cliRunner || w.id,
+              status: w.status || "running",
+              portInfo: w.portRange || (w.portBase ? String(w.portBase) : ""),
+            })),
+          ...liveSessionsAll
+            .filter((s) => ["running", "active", "idle", "paused", "blocked"].includes(String(s.status || "").toLowerCase()))
+            .filter((s) => !(state.missionWorkers || []).some((w) => w.id === s.id))
+            .map((s) => ({
+              id: s.id,
+              project: s.project || "Unknown",
+              label: s.role || s.agentId || s.id,
+              status: s.status || "running",
+              portInfo: "",
+            })),
+        ];
+
+        const runningStripHtml = `
+          <div class="card" style="margin-bottom:12px;padding:10px 14px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:${allRunningNow.length ? "8px" : "0"}">
+              <strong style="font-size:12.5px">${LANG === "ar" ? `الوكلاء الشغالون الآن عبر كل المشاريع والبورتات (${allRunningNow.length})` : `Agents Running Now Across All Projects & Ports (${allRunningNow.length})`}</strong>
+              <span style="font-size:11px;color:var(--muted)">${LANG === "ar" ? "اضغط على أي وكيل للانتقال المباشر لشاشته" : "Tap any agent to jump straight to its live screen"}</span>
+            </div>
+            ${allRunningNow.length ? `
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                ${allRunningNow.map((a) => `
+                  <button class="agent-tab ${a.id === SELECTED_AGENT_ID ? "active" : ""}" style="font-size:11.5px;padding:4px 10px" onclick="jumpToRunningAgent(${JSON.stringify(a.project).replace(/"/g, '&quot;')},'${esc(a.id)}')">
+                    <span>●</span> <strong>${esc(a.label)}</strong>
+                    <span style="color:var(--muted)">&middot; ${esc(a.project)}${a.portInfo ? ` &middot; :${esc(a.portInfo)}` : ""}</span>
+                    ${badge(a.status)}
+                  </button>
+                `).join("")}
+              </div>
+            ` : `<div style="font-size:11.5px;color:var(--muted);margin-top:4px">${LANG === "ar" ? "مفيش وكلاء شغالين حالياً على أي مشروع." : "No agents running across any project right now."}</div>`}
+          </div>
+        `;
+
         return `
+          ${runningStripHtml}
           <div class="operate-grid">
             <aside class="proj-rail">
               <div class="rail-title">${esc(t("projectsTitle"))}</div>
@@ -1386,7 +1533,7 @@
                               <span class="badge b-muted">${esc(w.cliRunner)}</span>
                               ${badge(w.status)}
                               <span style="color:var(--muted)">${esc(formatElapsed(w.startedAt))}</span>
-                              ${w.worktreePath ? `<span class="badge b-purple" title="Editing a safe copy — your main branch stays untouched until you click Merge.">${LANG === "ar" ? "فرع معزول آمن" : "Isolated Branch"}</span>` : ""}
+                              ${w.worktreePath ? `<span class="badge b-purple" title="Editing a safe copy: your main branch stays untouched until you click Merge.">${LANG === "ar" ? "فرع معزول آمن" : "Isolated Branch"}</span>` : ""}
                               <span style="color:var(--text);opacity:.88"><bdi dir="auto">${esc((w.blockerReason || w.lastSnippet || w.goal || "").slice(0, 90))}</bdi></span>
                             </div>
                             <button style="font-size:11px;padding:3px 8px" onclick="selectAgent('${esc(w.id)}');setTimeout(()=>document.getElementById('liveAgentDrawer')?.scrollIntoView({behavior:'smooth',block:'nearest'}),50)">${LANG === "ar" ? "السجل" : "Logs"}</button>
@@ -1696,6 +1843,65 @@
           </div>
 
           <div class="card" style="grid-column:1 / -1">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+              <div>
+                <strong style="font-size:13.5px">${LANG === "ar" ? "لوحة التحكم الهادئة للـ MCPs والـ Skills والكفاءة (Zen Switchboard)" : "Zen Ma Switchboard: MCPs, Skills & Efficiency Telemetry"}</strong>
+                <div style="font-size:11.5px;color:var(--muted);margin-top:2px">
+                  ${SWITCHBOARD_STATE
+                    ? `${LANG === "ar" ? "إجمالي الـ Prefix:" : "Total Prefix:"} ~${SWITCHBOARD_STATE.summary.totalPrefixTokens} tok &middot; Lessons ${SWITCHBOARD_STATE.summary.lessons.count}/${SWITCHBOARD_STATE.summary.lessons.cap} &middot; ${SWITCHBOARD_STATE.summary.findingsCount} findings`
+                    : (LANG === "ar" ? "قراءة خفيفة بـ 0 توكنز..." : "Zero-token passive telemetry...")}
+                </div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button onclick="loadSwitchboardUi()">${LANG === "ar" ? "تحديث" : "Refresh"}</button>
+                <button class="primary" onclick="toggleSkillUi('', 'sync', true)">${LANG === "ar" ? "مزامنة الـ 5 Agents" : "Sync All 5 Agents"}</button>
+              </div>
+            </div>
+            ${SWITCHBOARD_STATE ? `
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
+                <div class="phase-box">
+                  <div style="font-size:12px;font-weight:600;margin-bottom:6px">${LANG === "ar" ? "MCPs لكل Agent (تشغيل / إطفاء آمن)" : "Per-Agent MCPs (Reversible ON/OFF)"}</div>
+                  ${["claude-code", "antigravity", "codex", "cursor"].map((ag) => {
+                    const list = (SWITCHBOARD_STATE.mcpMatrix && SWITCHBOARD_STATE.mcpMatrix[ag]) || [];
+                    const tok = SWITCHBOARD_STATE.agents?.[ag]?.entry?.estTokens || 0;
+                    return `<div style="margin-bottom:8px">
+                      <div style="font-size:11px;color:var(--muted);margin-bottom:4px"><strong>${esc(ag)}</strong> &middot; ~${tok} tok</div>
+                      <div style="display:flex;gap:5px;flex-wrap:wrap">
+                        ${list.length ? list.map((m) => `
+                          <button style="font-size:11px;padding:3px 8px;opacity:${m.enabled ? "1" : "0.55"}" onclick="toggleMcpUi('${esc(ag)}','${esc(m.name)}',${!m.enabled})">
+                            ${m.enabled ? "●" : "○"} ${esc(m.name)}
+                          </button>
+                        `).join("") : `<span style="font-size:11px;color:var(--muted)">none</span>`}
+                      </div>
+                    </div>`;
+                  }).join("")}
+                </div>
+                <div class="phase-box">
+                  <div style="font-size:12px;font-weight:600;margin-bottom:6px">${LANG === "ar" ? "الـ Skills العالمية ومعدل استخدامها (30 يوم)" : "Global Skills & 30d Usage Efficiency"}</div>
+                  <div style="display:flex;flex-direction:column;gap:5px;max-height:210px;overflow-y:auto">
+                    ${(SWITCHBOARD_STATE.skills || []).map((s) => `
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11.5px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.05)">
+                        <span><strong>${esc(s.name)}</strong> <span style="color:var(--muted)">(${s.uses30d} uses/30d)</span></span>
+                        <button style="font-size:11px;padding:2px 8px" onclick="toggleSkillUi('${esc(s.name)}','${s.enabled ? "archive" : "enable"}',false)">
+                          ${s.enabled ? (LANG === "ar" ? "أرشفة" : "Archive") : (LANG === "ar" ? "تفعيل" : "Enable")}
+                        </button>
+                      </div>
+                    `).join("")}
+                  </div>
+                </div>
+              </div>
+              ${SWITCHBOARD_STATE.findings?.length ? `
+                <details style="margin-top:8px;font-size:11.5px">
+                  <summary style="cursor:pointer;color:var(--muted)">${LANG === "ar" ? `عرض ملاحظات التحسين (${SWITCHBOARD_STATE.findings.length})` : `Inspect Optimization Findings (${SWITCHBOARD_STATE.findings.length})`}</summary>
+                  <div style="margin-top:6px;display:flex;flex-direction:column;gap:4px">
+                    ${SWITCHBOARD_STATE.findings.map((f) => `<div class="task-row"><span class="badge b-muted">${esc(f.severity)}</span> <span>${esc(f.message)}</span></div>`).join("")}
+                  </div>
+                </details>
+              ` : ""}
+            ` : `<div style="font-size:12px;color:var(--muted)">${LANG === "ar" ? "اضغط تحديث لتحميل حالة الـ Switchboard." : "Click Refresh to load Switchboard state."}</div>`}
+          </div>
+
+          <div class="card" style="grid-column:1 / -1">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
               <strong style="font-size:13.5px">${LANG === "ar" ? "منقّي الخصوصية وفاحص ملفات المعرفة (Fail-Closed Privacy Distiller)" : "Fail-Closed Privacy Distiller & Inbound .md Scanner"}</strong>
               <span class="badge b-green">16 KB Cap &middot; Zero --force &middot; Ed25519</span>
@@ -1854,7 +2060,7 @@
                ${alerts.map((a) => `
                  <div class="attention-item" style="flex-direction:column;align-items:stretch;gap:7px">
                    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
-                     <div dir="auto">${badge(a.status)} <strong><bdi dir="auto">${esc(a.project)}</bdi></strong> &middot; <bdi dir="auto">${esc(a.title)}</bdi> <span style="color:#cbd5e1">— <bdi dir="auto">${esc(a.reason)}</bdi></span></div>
+                     <div dir="auto">${badge(a.status)} <strong><bdi dir="auto">${esc(a.project)}</bdi></strong> &middot; <bdi dir="auto">${esc(a.title)}</bdi> <span style="color:#cbd5e1">, <bdi dir="auto">${esc(a.reason)}</bdi></span></div>
                      <div style="display:flex;gap:6px;flex-shrink:0">
                        ${a.kind === "decision"
                          ? `<button class="primary" onclick="setMode('ops')">${esc(t("review"))}</button>`

@@ -84,8 +84,14 @@ if (cmd === "start") {
   process.exit(runNode("ops/feed-sync.mjs", args));
 } else if (cmd === "distill") {
   process.exit(runNode("ops/distill-lesson.mjs", rest));
+} else if (cmd === "optimize") {
+  process.exit(runNode("ops/system-optimizer.mjs", rest));
+} else if (cmd === "prepare") {
+  process.exit(runNode("ops/prepare-workspace.mjs", rest));
+} else if (cmd === "switchboard") {
+  process.exit(runNode("ops/switchboard.mjs", rest));
 } else if (cmd === "test") {
-  for (const s of ["hub-mcp/selftest.mjs", "ops/distill-selftest.mjs", "action-center/mcp-selftest.mjs"]) {
+  for (const s of ["hub-mcp/selftest.mjs", "ops/distill-selftest.mjs", "ops/ui-state-guard.mjs", "action-center/mcp-selftest.mjs"]) {
     const code = runNode(s);
     if (code !== 0) process.exit(code);
   }
@@ -97,9 +103,12 @@ if (cmd === "start") {
       "  mizan start                Start hardened Action Center (127.0.0.1:4321)\n" +
       "  mizan mcp                  Run zero-dep stdio SQLite FTS5 Hub MCP server\n" +
       "  mizan connect [--dry-run]  Auto-wire hub-mcp into Claude Code, OpenCode, Codex, Cursor\n" +
+      "  mizan optimize [flags]     Audit agent token prefixes, grade CLAUDE.md (A-F), show impact\n" +
+      "  mizan prepare <path>       Sniff workspace deps & emit lean MCP/skill toolbox\n" +
+      "  mizan switchboard [flags]  Reversibly toggle MCP servers & sync skills\n" +
       "  mizan sync-feed [--source] Sync Ed25519-signed community lessons into knowledge/community/\n" +
       "  mizan distill [flags]      Run Fail-Closed Privacy Distiller (--preview/--sign/--verify/--scan-md)\n" +
-      "  mizan test                 Run all isolated selftests\n"
+      "  mizan test                 Run all isolated selftests + static UI state guard\n"
   );
   process.exit(0);
 }

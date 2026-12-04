@@ -88,9 +88,31 @@ function readJsonSafe(filePath) {
 function writeAtomic(filePath, content) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
+  const bakPath = `${filePath}.mizan.bak`;
+  if (fs.existsSync(filePath) && !fs.existsSync(bakPath)) {
+    fs.copyFileSync(filePath, bakPath);
+  }
   const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
   fs.writeFileSync(tmp, content, "utf8");
   fs.renameSync(tmp, filePath);
+}
+
+function listTomlMcpNames(lines) {
+  const names = new Set();
+  for (const l of lines) {
+    const m = l.trim().match(/^\[mcp_servers\.(?:"([^"]+)"|'([^']+)'|([^.\]]+))/);
+    if (m) names.add(m[1] || m[2] || m[3]);
+  }
+  return [...names];
+}
+
+function buildDiff(existingNames, action) {
+  const preserved = existingNames.filter((n) => n !== SERVER_NAME).sort();
+  return {
+    preserved,
+    added: action === "add" ? [SERVER_NAME] : [],
+    removed: action === "remove" ? [SERVER_NAME] : [],
+  };
 }
 
 function sameStringArray(a, b) {
@@ -114,24 +136,25 @@ function connectClaude(opts) {
     current.command === MCP_CMD &&
     sameStringArray(current.args, MCP_ARGS);
 
+  const existingNames = Object.keys(data?.mcpServers || {});
   if (opts.status) {
-    return { agent: "claude", configPath: cfgPath, connected: isConnected, status: isConnected ? "connected" : "missing" };
+    return { agent: "claude", configPath: cfgPath, connected: isConnected, status: isConnected ? "connected" : "missing", preserved: existingNames };
   }
 
   if (opts.remove) {
-    if (!current) return { agent: "claude", configPath: cfgPath, status: "unchanged", detail: "not present" };
-    if (opts.dryRun) return { agent: "claude", configPath: cfgPath, status: "would-remove" };
+    if (!current) return { agent: "claude", configPath: cfgPath, status: "unchanged", detail: "not present", diff: buildDiff(existingNames, "none") };
+    if (opts.dryRun) return { agent: "claude", configPath: cfgPath, status: "would-remove", diff: buildDiff(existingNames, "remove") };
     delete data.mcpServers[SERVER_NAME];
     writeAtomic(cfgPath, JSON.stringify(data, null, 2) + "\n");
-    return { agent: "claude", configPath: cfgPath, status: "removed" };
+    return { agent: "claude", configPath: cfgPath, status: "removed", diff: buildDiff(existingNames, "remove") };
   }
 
   if (isConnected) {
-    return { agent: "claude", configPath: cfgPath, status: "unchanged", detail: "already connected" };
+    return { agent: "claude", configPath: cfgPath, status: "unchanged", detail: "already connected", diff: buildDiff(existingNames, "none") };
   }
 
   if (opts.dryRun) {
-    return { agent: "claude", configPath: cfgPath, status: "would-connect", method: opts.noCli ? "json" : "cli-or-json" };
+    return { agent: "claude", configPath: cfgPath, status: "would-connect", method: opts.noCli ? "json" : "cli-or-json", diff: buildDiff(existingNames, "add") };
   }
 
   // Prefer official `claude mcp add -s user` when CLI is available and not disabled
@@ -173,24 +196,25 @@ function connectOpenCode(opts) {
     current.type === "local" &&
     sameStringArray(current.command, expected.command);
 
+  const existingNames = Object.keys(container || {});
   if (opts.status) {
-    return { agent: "opencode", configPath: cfgPath, connected: isConnected, status: isConnected ? "connected" : "missing" };
+    return { agent: "opencode", configPath: cfgPath, connected: isConnected, status: isConnected ? "connected" : "missing", preserved: existingNames };
   }
 
   if (opts.remove) {
-    if (!current) return { agent: "opencode", configPath: cfgPath, status: "unchanged", detail: "not present" };
-    if (opts.dryRun) return { agent: "opencode", configPath: cfgPath, status: "would-remove" };
+    if (!current) return { agent: "opencode", configPath: cfgPath, status: "unchanged", detail: "not present", diff: buildDiff(existingNames, "none") };
+    if (opts.dryRun) return { agent: "opencode", configPath: cfgPath, status: "would-remove", diff: buildDiff(existingNames, "remove") };
     delete container[SERVER_NAME];
     writeAtomic(cfgPath, JSON.stringify(data, null, 2) + "\n");
-    return { agent: "opencode", configPath: cfgPath, status: "removed" };
+    return { agent: "opencode", configPath: cfgPath, status: "removed", diff: buildDiff(existingNames, "remove") };
   }
 
   if (isConnected) {
-    return { agent: "opencode", configPath: cfgPath, status: "unchanged", detail: "already connected" };
+    return { agent: "opencode", configPath: cfgPath, status: "unchanged", detail: "already connected", diff: buildDiff(existingNames, "none") };
   }
 
   if (opts.dryRun) {
-    return { agent: "opencode", configPath: cfgPath, status: "would-connect" };
+    return { agent: "opencode", configPath: cfgPath, status: "would-connect", diff: buildDiff(existingNames, "add") };
   }
 
   if (!data.mcp || typeof data.mcp !== "object") data.mcp = {};
@@ -247,24 +271,25 @@ function connectCodex(opts) {
     existingBlock.some((l) => l.startsWith("args") && MCP_ARGS.every((a) => l.includes(a))) &&
     !existingBlock.some((l) => /^enabled\s*=\s*false$/.test(l));
 
+  const existingNames = listTomlMcpNames(lines);
   if (opts.status) {
-    return { agent: "codex", configPath: cfgPath, connected: isConnected, status: isConnected ? "connected" : "missing" };
+    return { agent: "codex", configPath: cfgPath, connected: isConnected, status: isConnected ? "connected" : "missing", preserved: existingNames };
   }
 
   if (opts.remove) {
-    if (!range) return { agent: "codex", configPath: cfgPath, status: "unchanged", detail: "not present" };
-    if (opts.dryRun) return { agent: "codex", configPath: cfgPath, status: "would-remove" };
+    if (!range) return { agent: "codex", configPath: cfgPath, status: "unchanged", detail: "not present", diff: buildDiff(existingNames, "none") };
+    if (opts.dryRun) return { agent: "codex", configPath: cfgPath, status: "would-remove", diff: buildDiff(existingNames, "remove") };
     const updated = [...lines.slice(0, range.start), ...lines.slice(range.end)];
     writeAtomic(cfgPath, updated.join(eol).replace(/\n{3,}/g, "\n\n").trimEnd() + eol);
-    return { agent: "codex", configPath: cfgPath, status: "removed" };
+    return { agent: "codex", configPath: cfgPath, status: "removed", diff: buildDiff(existingNames, "remove") };
   }
 
   if (isConnected) {
-    return { agent: "codex", configPath: cfgPath, status: "unchanged", detail: "already connected" };
+    return { agent: "codex", configPath: cfgPath, status: "unchanged", detail: "already connected", diff: buildDiff(existingNames, "none") };
   }
 
   if (opts.dryRun) {
-    return { agent: "codex", configPath: cfgPath, status: "would-connect" };
+    return { agent: "codex", configPath: cfgPath, status: "would-connect", diff: buildDiff(existingNames, "add") };
   }
 
   let outLines;
@@ -289,24 +314,25 @@ function connectCursor(opts) {
     current.command === MCP_CMD &&
     sameStringArray(current.args, expected.args);
 
+  const existingNames = Object.keys(data?.mcpServers || {});
   if (opts.status) {
-    return { agent: "cursor", configPath: cfgPath, connected: isConnected, status: isConnected ? "connected" : "missing" };
+    return { agent: "cursor", configPath: cfgPath, connected: isConnected, status: isConnected ? "connected" : "missing", preserved: existingNames };
   }
 
   if (opts.remove) {
-    if (!current) return { agent: "cursor", configPath: cfgPath, status: "unchanged", detail: "not present" };
-    if (opts.dryRun) return { agent: "cursor", configPath: cfgPath, status: "would-remove" };
+    if (!current) return { agent: "cursor", configPath: cfgPath, status: "unchanged", detail: "not present", diff: buildDiff(existingNames, "none") };
+    if (opts.dryRun) return { agent: "cursor", configPath: cfgPath, status: "would-remove", diff: buildDiff(existingNames, "remove") };
     delete data.mcpServers[SERVER_NAME];
     writeAtomic(cfgPath, JSON.stringify(data, null, 2) + "\n");
-    return { agent: "cursor", configPath: cfgPath, status: "removed" };
+    return { agent: "cursor", configPath: cfgPath, status: "removed", diff: buildDiff(existingNames, "remove") };
   }
 
   if (isConnected) {
-    return { agent: "cursor", configPath: cfgPath, status: "unchanged", detail: "already connected" };
+    return { agent: "cursor", configPath: cfgPath, status: "unchanged", detail: "already connected", diff: buildDiff(existingNames, "none") };
   }
 
   if (opts.dryRun) {
-    return { agent: "cursor", configPath: cfgPath, status: "would-connect" };
+    return { agent: "cursor", configPath: cfgPath, status: "would-connect", diff: buildDiff(existingNames, "add") };
   }
 
   if (!data.mcpServers || typeof data.mcpServers !== "object") data.mcpServers = {};
@@ -346,8 +372,14 @@ function main() {
     const mode = opts.status ? "STATUS" : opts.remove ? "REMOVE" : opts.dryRun ? "DRY-RUN" : "CONNECT";
     console.log(`Brain v2 Hub MCP [${mode}] -> ${MCP_CMD} ${MCP_ARGS.join(" ")}`);
     for (const r of results) {
-      const extra = r.detail ? ` (${r.detail})` : r.method ? ` (${r.method})` : r.error ? ` — ${r.error}` : "";
+      const extra = r.detail ? ` (${r.detail})` : r.method ? ` (${r.method})` : r.error ? `: ${r.error}` : "";
       console.log(`  - ${r.agent.padEnd(9)} ${String(r.status).padEnd(14)} ${r.configPath || ""}${extra}`);
+      if (opts.dryRun && r.diff) {
+        const pres = r.diff.preserved.length ? r.diff.preserved.join(", ") : "(none)";
+        console.log(`      preserved: ${pres}`);
+        if (r.diff.added.length) console.log(`      + added:   ${r.diff.added.join(", ")} (auto-backup: ${path.basename(r.configPath)}.mizan.bak)`);
+        if (r.diff.removed.length) console.log(`      - removed: ${r.diff.removed.join(", ")}`);
+      }
     }
   }
 

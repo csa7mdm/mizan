@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { distillLesson, scanInboundMarkdown } from "../ops/distill-lesson.mjs";
@@ -14,6 +15,9 @@ import {
   loadAiOsPluginConfig,
   syncAgentsFromLessons,
 } from "../ops/kernel-plugin.mjs";
+import { resolveComponent } from "../ops/paths.mjs";
+import { computeZeroTokenQuotaReport } from "../ops/quota-meter.mjs";
+import { getSwitchboardState, toggleMcp, toggleSkill } from "../ops/switchboard.mjs";
 
 function expandHome(p) {
   if (!p) return p;
@@ -1284,7 +1288,7 @@ function getAllowedReadDirs() {
   const policy = loadEnterprisePolicy();
   const candidates = [
     OPS_DIR,
-    process.env.BRAIN_SHARED_COMPONENTS_DIR || "E:\\workspace\\shared-components",
+    resolveComponent("shared-components", { envVar: "BRAIN_SHARED_COMPONENTS_DIR", brainRoot: BRAIN_ROOT }),
     ...(Array.isArray(policy?.allowedReadDirs) ? policy.allowedReadDirs.map((d) => expandHome(String(d))) : []),
   ];
   const seen = new Set();
@@ -1516,12 +1520,22 @@ function buildCliCommand(cliRunner, promptText, cwd, opts = {}) {
   }
   if (cliRunner === "claude") {
     const addDirArgs = [];
-    for (const d of getAllowedReadDirs()) {
+    const dirs = new Set(getAllowedReadDirs());
+    if (cwd && fs.existsSync(cwd)) dirs.add(path.resolve(cwd));
+    for (const d of dirs) {
       addDirArgs.push("--add-dir", d);
     }
-    const permArgs = allowEdits ? ["--permission-mode", "acceptEdits"] : [];
+    const permArgs = allowEdits
+      ? ["--permission-mode", "acceptEdits", "--allowedTools", "Read,Edit,Write,Glob,Grep,Bash"]
+      : ["--allowedTools", "Read,Glob,Grep"];
     const fmtArgs = structured ? ["--output-format", "json"] : [];
-    return { cmd: "claude", args: [...addDirArgs, ...permArgs, ...fmtArgs, "-p", promptText], cwd, shell: false, closeStdin: true, outputFormat: structured ? "json" : "text" };
+    const modelArgs = opts.model && /^(haiku|sonnet|opus|claude-[a-z0-9._-]+)$/i.test(String(opts.model))
+      ? ["--model", String(opts.model)]
+      : [];
+    const resumeArgs = opts.resumeSessionId && /^[a-zA-Z0-9_-]{6,80}$/.test(String(opts.resumeSessionId))
+      ? ["--resume", String(opts.resumeSessionId)]
+      : [];
+    return { cmd: "claude", args: [...addDirArgs, ...permArgs, ...fmtArgs, ...modelArgs, ...resumeArgs, "-p", promptText], cwd, shell: false, closeStdin: true, outputFormat: structured ? "json" : "text" };
   }
   if (cliRunner === "ollama") {
     return { cmd: "ollama", args: ["run", "qwen2.5-coder:7b", promptText], cwd, shell: false, closeStdin: true, outputFormat: "text" };
@@ -1945,6 +1959,21 @@ function loadEnterprisePolicy() {
   };
 }
 
+let cachedQuotaMeter = null;
+let cachedQuotaMeterAt = 0;
+function getCachedQuotaMeter() {
+  const now = Date.now();
+  if (!cachedQuotaMeter || now - cachedQuotaMeterAt > 60_000) {
+    try {
+      cachedQuotaMeter = computeZeroTokenQuotaReport({ brainRoot: BRAIN_ROOT, persistStats: true });
+      cachedQuotaMeterAt = now;
+    } catch {
+      cachedQuotaMeter = cachedQuotaMeter || { zeroTokens: true, agents: {} };
+    }
+  }
+  return cachedQuotaMeter;
+}
+
 function getFullState() {
   runStallWatchdog();
   const board = readJson(path.join(OPS_DIR, "EXECUTION-BOARD.json"), { phases: [] });
@@ -1977,6 +2006,21 @@ function getFullState() {
   const missionWorkers = getMissionWorkersSnapshot();
   const needsAttention = computeNeedsAttention(mergedLiveSessions, decisions, missionWorkers);
   const arenaHistory = readJson(ARENA_HISTORY_PATH, { runs: [] });
+  const liveQuotaMeter = getCachedQuotaMeter();
+  const liveEnrichedAgents = enrichedAgents.map((a) => {
+    const qm = liveQuotaMeter?.agents?.[a.id];
+    if (!qm) return a;
+    const pctUsed = typeof qm.usedPct === "number" ? qm.usedPct : null;
+    const pctLeft = pctUsed !== null ? Math.max(0, 100 - pctUsed) : null;
+    const liveNote = pctUsed !== null ? `Live 5h: ${pctUsed}% used (${pctLeft}% left) · ${qm.source || "meter"}` : a.quotaNote;
+    const expiredRed = a.quotaState === "red-exhausted" && a.resetAt && Date.parse(a.resetAt) <= Date.now();
+    return {
+      ...a,
+      quotaState: qm.status || (expiredRed ? "green" : a.quotaState),
+      quotaNote: liveNote,
+      liveQuota: qm,
+    };
+  });
 
   return {
     serverTime: new Date().toISOString(),
@@ -1990,14 +2034,15 @@ function getFullState() {
     capabilityRouter: readJson(path.join(OPS_DIR, "CAPABILITY-ROUTER.json"), null),
     kaizenCandidates: getKaizenCandidates(6),
     localRoi: computeLocalRoi(live),
-    fleet: { ...fleet, agents: enrichedAgents },
+    quotaMeter: liveQuotaMeter,
+    fleet: { ...fleet, agents: liveEnrichedAgents },
     decisions,
     decisionsLog,
     liveSessions: mergedLiveSessions,
     directives,
     hierarchy,
     needsAttention,
-    arenaModels: getArenaModels(enrichedAgents),
+    arenaModels: getArenaModels(liveEnrichedAgents),
     arenaHistory: (arenaHistory.runs || []).slice(0, 12),
     recentActivity: readRecentActivity({ limit: 15 }),
     brain: live.brain,
@@ -2047,13 +2092,59 @@ function parseBody(req) {
   });
 }
 
-function sendJson(res, status, obj) {
+function sendJson(res, status, obj, req = null) {
   const body = JSON.stringify(obj);
-  res.writeHead(status, {
+  const headers = {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
-  });
+    "Vary": "Accept-Encoding",
+  };
+  if (req?.headers?.origin && /^chrome-extension:\/\/[a-z]{32}$/i.test(req.headers.origin)) {
+    headers["Access-Control-Allow-Origin"] = req.headers.origin;
+    headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type";
+  }
+  const acceptEnc = String(req?.headers?.["accept-encoding"] || "");
+  if (body.length >= 1024 && /\bgzip\b/i.test(acceptEnc)) {
+    const gz = zlib.gzipSync(body);
+    headers["Content-Encoding"] = "gzip";
+    headers["Content-Length"] = String(gz.length);
+    res.writeHead(status, headers);
+    res.end(gz);
+    return;
+  }
+  res.writeHead(status, headers);
   res.end(body);
+}
+
+const AUTH_FAILS = new Map(); // ip -> { count, lockedUntil }
+const AUTH_MAX_FAILS = 5;
+const AUTH_LOCKOUT_MS = 15 * 60 * 1000;
+
+function checkAuthLockout(req) {
+  const ip = String(req.socket?.remoteAddress || "unknown");
+  const rec = AUTH_FAILS.get(ip);
+  if (rec && rec.lockedUntil > Date.now()) {
+    return { locked: true, retryAfterSec: Math.ceil((rec.lockedUntil - Date.now()) / 1000) };
+  }
+  return { locked: false, retryAfterSec: 0 };
+}
+
+function recordAuthFailure(req) {
+  const ip = String(req.socket?.remoteAddress || "unknown");
+  const now = Date.now();
+  const rec = AUTH_FAILS.get(ip) || { count: 0, lockedUntil: 0 };
+  if (rec.lockedUntil && rec.lockedUntil <= now) rec.count = 0;
+  rec.count += 1;
+  if (rec.count >= AUTH_MAX_FAILS) {
+    rec.lockedUntil = now + AUTH_LOCKOUT_MS;
+    appendAudit("auth_lockout", { ip, failures: rec.count, lockoutMinutes: 15 });
+  }
+  AUTH_FAILS.set(ip, rec);
+}
+
+function clearAuthFailure(req) {
+  const ip = String(req.socket?.remoteAddress || "unknown");
+  AUTH_FAILS.delete(ip);
 }
 
 function resolveGitBash() {
@@ -2116,7 +2207,7 @@ function recalcPhaseStatus(phase) {
   }
 }
 
-// === Remote Streamable HTTP MCP (/mcp) — Strictly 5 Safe Control-Plane Tools (ZERO shell exec) ===
+// === Remote Streamable HTTP MCP (/mcp): Strictly 5 Safe Control-Plane Tools (ZERO shell exec) ===
 const MCP_SERVER_INFO = { name: "brain-v2-remote-mcp", version: "1.0.0" };
 const MCP_SUPPORTED_VERSIONS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
 
@@ -2546,9 +2637,19 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (url.pathname.startsWith("/api/") && !isAuthorized(req)) {
-      sendJson(res, 401, { error: "Unauthorized: valid Bearer token required (see ops/.ac-token)" });
-      return;
+    if (url.pathname.startsWith("/api/")) {
+      const lock = checkAuthLockout(req);
+      if (lock.locked) {
+        res.writeHead(429, { "Content-Type": "application/json; charset=utf-8", "Retry-After": String(lock.retryAfterSec) });
+        res.end(JSON.stringify({ error: `Too many failed auth attempts. Retry in ${lock.retryAfterSec}s.` }));
+        return;
+      }
+      if (!isAuthorized(req)) {
+        recordAuthFailure(req);
+        sendJson(res, 401, { error: "Unauthorized: valid Bearer token required (see ops/.ac-token)" });
+        return;
+      }
+      clearAuthFailure(req);
     }
 
     if (req.method === "POST" && url.pathname === "/api/security/webhook") {
@@ -2570,7 +2671,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/api/state") {
-      sendJson(res, 200, getFullState());
+      sendJson(res, 200, getFullState(), req);
       return;
     }
 
@@ -2805,12 +2906,22 @@ const server = http.createServer(async (req, res) => {
       const errors = [];
       const useWorktree = Boolean(body.useWorktree);
       const fsWarning = detectFsHazard(projectPath);
+      const cliOverride = ["claude", "opencode", "codex"].includes(String(body.cliOverride || "").toLowerCase())
+        ? String(body.cliOverride).toLowerCase()
+        : null;
+      const modelOverride = typeof body.modelOverride === "string" && body.modelOverride.trim() ? body.modelOverride.trim() : null;
+      const resumeSessionId = typeof body.resumeSessionId === "string" && body.resumeSessionId.trim() ? body.resumeSessionId.trim() : null;
+      const handoffPath = path.join(projectPath, "HANDOFF.md");
+      const handoffSnippet = body.sourceSessionId && fs.existsSync(handoffPath)
+        ? `\n\n--- Context Bridge (HANDOFF.md) ---\n${readText(handoffPath).slice(0, 1400)}`
+        : "";
       for (const pid of personaIds) {
         const persona = pMap[pid];
         if (!persona) {
           errors.push({ personaId: pid, error: `Unknown persona: ${pid}` });
           continue;
         }
+        const effectiveRunner = cliOverride || persona.cliRunner;
         const workerId = `W-${Date.now().toString(36).toUpperCase()}-${pid.slice(0, 4).toUpperCase()}`;
         const portBlock = allocatePortBlock(workerId);
         let wtInfo = null;
@@ -2818,10 +2929,16 @@ const server = http.createServer(async (req, res) => {
         try {
           wtInfo = useWorktree ? createIsolatedWorktree(projectPath, workerId) : null;
           const runCwd = wtInfo ? wtInfo.worktreePath : projectPath;
-          const fullPrompt = `${persona.promptPrefix}\n\nProject: ${project}\nMission Goal: ${goal}\nAllocated Port Block: ${portBlock.range} (use MIZAN_PORT=${portBlock.base})\nRules: Stay strictly within scope. Report concrete output concisely.`;
-          const spec = buildCliCommand(persona.cliRunner, fullPrompt, runCwd, { isWorktree: Boolean(wtInfo), readonly: Boolean(persona.readonly), structuredOutput: true });
+          const fullPrompt = `${persona.promptPrefix}\n\nProject: ${project}\nMission Goal: ${goal}\nAllocated Port Block: ${portBlock.range} (use MIZAN_PORT=${portBlock.base})\nRules: Stay strictly within scope. Format your answer cleanly in Markdown (use tables/mermaid diagrams when helpful).${handoffSnippet}`;
+          const spec = buildCliCommand(effectiveRunner, fullPrompt, runCwd, {
+            isWorktree: Boolean(wtInfo),
+            readonly: Boolean(persona.readonly),
+            structuredOutput: true,
+            model: effectiveRunner === "claude" ? modelOverride : null,
+            resumeSessionId: effectiveRunner === "claude" ? resumeSessionId : null,
+          });
           if (!spec) {
-            throw new Error(`Unsupported CLI runner: ${persona.cliRunner}`);
+            throw new Error(`Unsupported CLI runner: ${effectiveRunner}`);
           }
 
           fs.writeFileSync(
@@ -2907,7 +3024,8 @@ const server = http.createServer(async (req, res) => {
             }
             for (const line of lines) {
               const isJsonEvent = line.startsWith("{");
-              if (!isJsonEvent) {
+              const isTelemetryLine = /^(?:step done \(|tool:\s*[a-z0-9_-]+$)/i.test(line.trim());
+              if (!isJsonEvent && !isTelemetryLine) {
                 const norm = line.toLowerCase().replace(/\d+/g, "#").slice(0, 100);
                 if (norm.length >= 3) {
                   worker.recentLines.push(norm);
@@ -3077,7 +3195,7 @@ const server = http.createServer(async (req, res) => {
           const errMsg = err?.message || String(err);
           fs.writeFileSync(
             logFile,
-            `=== ${workerId} | ${persona.name} (${persona.cliRunner}) — SPAWN FAILED ===\nProject: ${project}\nError: ${errMsg}\n`,
+            `=== ${workerId} | ${persona.name} (${persona.cliRunner}): SPAWN FAILED ===\nProject: ${project}\nError: ${errMsg}\n`,
             "utf8"
           );
           ACTIVE_WORKERS.set(workerId, {
@@ -3131,7 +3249,16 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/api/missions/logs") {
       const id = String(url.searchParams.get("id") || "").replace(/[^A-Za-z0-9_-]/g, "");
       const logFile = path.join(MISSION_LOGS_DIR, `${id}.log`);
-      const text = readText(logFile);
+      let text = readText(logFile);
+      if (!text && ACTIVE_WORKERS.has(id)) {
+        const w = ACTIVE_WORKERS.get(id);
+        text = [
+          `[${w.id}] ${w.personaName} (${w.cliRunner}) | status=${w.status}`,
+          w.goal ? `Prompt: ${w.goal}` : "",
+          w.blockerReason ? `\nError / Blocker:\n${w.blockerReason}` : "",
+          w.finalAnswer ? `\nAnswer:\n${w.finalAnswer}` : (w.lastSnippet ? `\nStatus:\n${w.lastSnippet}` : ""),
+        ].filter(Boolean).join("\n");
+      }
       const tail = text.length > 5000 ? "...(truncated)...\n" + text.slice(-5000) : text;
       sendJson(res, 200, { ok: true, id, output: tail || "(waiting for output...)" });
       return;
@@ -4000,6 +4127,49 @@ const server = http.createServer(async (req, res) => {
       }
       const row = logActivity(body);
       sendJson(res, 200, { ok: true, entry: row });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/optimizer/state") {
+      const state = getSwitchboardState({ brainRoot: BRAIN_ROOT });
+      sendJson(res, 200, { ok: true, ...state }, req);
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/mcps/toggle") {
+      const body = await parseBody(req);
+      const result = toggleMcp({
+        agent: body.agent,
+        mcp: body.mcp,
+        enabled: Boolean(body.enabled),
+        brainRoot: BRAIN_ROOT,
+      });
+      logActivity({
+        category: "control-plane",
+        action: "mcp_toggle",
+        agent: result.agent,
+        status: "ok",
+        summary: `MCP ${result.mcp} -> ${result.enabled ? "ON" : "OFF"} on ${result.agent}`,
+      });
+      sendJson(res, 200, { ...result, state: getSwitchboardState({ brainRoot: BRAIN_ROOT }) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/skills/toggle") {
+      const body = await parseBody(req);
+      const result = toggleSkill({
+        skill: body.skill,
+        action: body.action,
+        sync: Boolean(body.sync),
+        brainRoot: BRAIN_ROOT,
+      });
+      logActivity({
+        category: "control-plane",
+        action: "skill_toggle",
+        status: "ok",
+        summary: `Skill ${body.skill || "all"} -> ${body.action}${body.sync ? " (+global sync)" : ""}`,
+      });
+      sendJson(res, 200, { ...result, state: getSwitchboardState({ brainRoot: BRAIN_ROOT }) });
       return;
     }
 
