@@ -5,9 +5,10 @@ Mizan is designed around a **zero-trust localhost** model because AI coding agen
 ## Built-in Protections
 - **Action Center (`action-center/server.mjs`):**
   - Enforces strict `Host` allowlist (`127.0.0.1`, `localhost`, `[::1]`, Tailscale `100.64.0.0/10`, `*.ts.net`) to block **DNS Rebinding** (`403 Forbidden`).
-  - Enforces strict `Origin` validation to block **CSRF** (`403 Forbidden`).
-  - Requires timing-safe `Authorization: Bearer <token>` on all `/api/*` endpoints (`401 Unauthorized`), stored in gitignored `ops/.ac-token`.
+  - Enforces strict `Origin` validation (`403 Forbidden`), timing-safe `Authorization: Bearer <token>` (`401 Unauthorized`), and `429` auth lockout at the top of the HTTP handler **before any route dispatch or state-mutating operation** (token stored in gitignored `ops/.ac-token`).
   - Allowlists local CLI actions (`verify`, `doctor`, `audit`, `sync-dry-run`) using `execFile` (no arbitrary shell execution).
+- **Agent-to-Control-Plane Boundary:**
+  - Isolates `readonly` vs `write` worker modes, scans untrusted markdown fail-closed (`ops/distill-lesson.mjs`), verifies `Ed25519` signatures on external feeds, and blocks silent self-modification of rules or CI gates. See the full [Security & Threat Model](docs/wiki/07-Security-Model.md) (including Tool-Response Prompt Injection).
 - **Local Hub MCP (`hub-mcp/index.mjs`):**
   - Uses **`stdio` transport only** (zero network ports exposed).
   - Strictly parameterized SQLite FTS5 queries.
