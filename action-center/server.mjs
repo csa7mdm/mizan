@@ -4138,12 +4138,17 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "POST" && url.pathname === "/api/mcps/toggle") {
       const body = await parseBody(req);
+      const isOpenCode = String(body.agent || "").trim() === "opencode";
       const result = toggleMcp({
         agent: body.agent,
         mcp: body.mcp,
-        enabled: Boolean(body.enabled),
+        enabled: isOpenCode ? body.enabled : Boolean(body.enabled),
         brainRoot: BRAIN_ROOT,
       });
+      if (isOpenCode && !result.ok) {
+        sendJson(res, 400, result);
+        return;
+      }
       logActivity({
         category: "control-plane",
         action: "mcp_toggle",

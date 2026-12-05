@@ -1861,7 +1861,8 @@
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
                 <div class="phase-box">
                   <div style="font-size:12px;font-weight:600;margin-bottom:6px">${LANG === "ar" ? "MCPs لكل Agent (تشغيل / إطفاء آمن)" : "Per-Agent MCPs (Reversible ON/OFF)"}</div>
-                  ${["claude-code", "antigravity", "codex", "cursor"].map((ag) => {
+                  ${["claude-code", "antigravity", "codex", "cursor", "opencode"]
+                    .filter((ag) => ag !== "opencode" || SWITCHBOARD_STATE.mcpMatrix?.opencode?.length).map((ag) => {
                     const list = (SWITCHBOARD_STATE.mcpMatrix && SWITCHBOARD_STATE.mcpMatrix[ag]) || [];
                     const tok = SWITCHBOARD_STATE.agents?.[ag]?.entry?.estTokens || 0;
                     return `<div style="margin-bottom:8px">

@@ -43,6 +43,18 @@ function readJsonSafe(p) {
   try { return JSON.parse(fs.readFileSync(p, "utf8").replace(/^\uFEFF/, "")); } catch { return null; }
 }
 
+export function readOpenCodeMcp(homeDir) {
+  const configPath = path.join(homeDir, ".config", "opencode", "opencode.json");
+  const config = readJsonSafe(configPath);
+  const mcp = config?.mcp;
+  const nested = mcp?.servers && typeof mcp.servers === "object" &&
+    !Array.isArray(mcp.servers) && typeof mcp.servers.type !== "string";
+  if (!nested) return { configPath, config, servers: mcp };
+
+  const { servers: nestedServers, timeout, ...flatServers } = mcp;
+  return { configPath, config, servers: { ...flatServers, ...nestedServers }, nestedServers, flatServers };
+}
+
 function extractTomlMcpNames(p) {
   try {
     const raw = fs.readFileSync(p, "utf8");
@@ -81,7 +93,7 @@ export function inspectAgents(homeDir = os.homedir(), brainRoot = BRAIN_ROOT) {
   const claudeSettings = readJsonSafe(path.join(homeDir, ".claude", "settings.json")) || {};
   const claudeJson = readJsonSafe(path.join(homeDir, ".claude.json")) || {};
   const agyMcp = readJsonSafe(path.join(homeDir, ".gemini", "antigravity", "mcp_config.json")) || {};
-  const openCodeJson = readJsonSafe(path.join(homeDir, ".config", "opencode", "opencode.json")) || {};
+  const openCode = readOpenCodeMcp(homeDir);
   const cursorMcp = readJsonSafe(path.join(homeDir, ".cursor", "mcp.json")) || {};
 
   const enabledClaudePlugins = Object.entries(claudeSettings.enabledPlugins || {})
@@ -110,7 +122,7 @@ export function inspectAgents(homeDir = os.homedir(), brainRoot = BRAIN_ROOT) {
     opencode: {
       entry: inspectEntryFile(path.join(homeDir, ".config", "opencode", "AGENTS.md")),
       skills: inspectDirSummary(path.join(homeDir, ".config", "opencode", "skills")),
-      mcps: Object.keys(openCodeJson.mcp || openCodeJson.mcpServers || {}),
+      mcps: Object.keys(openCode.servers || openCode.config?.mcpServers || {}),
     },
     cursor: {
       entry: inspectEntryFile(path.join(homeDir, ".cursor", "rules", "brain-core.mdc")),
