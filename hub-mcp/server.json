@@ -1,12 +1,27 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
-  "name": "io.github.csa7mdm/brain-v2-hub-mcp",
-  "description": "Zero-dependency stdio-only Local Hub MCP (Node 24 SQLite FTS5 disk cache, Arabic normalizer, vector fallback, mizan_takeover prompt) for Mizan OS v1.4.0.",
-  "version": "1.4.0",
-  "transport": "stdio",
-  "command": "node",
-  "args": [
-    "index.mjs"
-  ],
-  "toolsCount": 4
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.csa7mdm/mizan",
+  "title": "Mizan Brain Hub",
+  "description": "Local-first multi-agent orchestration OS and SQLite FTS5 MCP memory hub for coding agents.",
+  "repository": {
+    "url": "https://github.com/csa7mdm/mizan",
+    "source": "github"
+  },
+  "version": "1.4.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "mizan-os",
+      "version": "1.4.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
 }
