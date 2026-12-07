@@ -15,3 +15,7 @@ Mizan is designed around a **zero-trust localhost** model because AI coding agen
 
 ## Reporting a Vulnerability
 Please report security issues privately via GitHub Security Advisories on `csa7mdm/mizan` rather than opening a public issue. We will respond within 72 hours.
+
+## Private Advisory Reporting
+
+Report suspected vulnerabilities privately via [GitHub Security Advisories](https://github.com/csa7mdm/mizan/security/advisories/new) or email `mailto:cs.a7md.m@gmail.com`. We acknowledge reports within 48 hours.
