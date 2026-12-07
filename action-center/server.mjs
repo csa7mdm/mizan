@@ -15,9 +15,31 @@ import {
   loadAiOsPluginConfig,
   syncAgentsFromLessons,
 } from "../ops/kernel-plugin.mjs";
-import { resolveComponent } from "../ops/paths.mjs";
+import { resolveComponent, resolvePlugin } from "../ops/paths.mjs";
+import { RUN_ID_RE, TRANSITIONS, agentForCli, annotateRun, appendGuidance, cliFor, cliForAgent, pickPersona, computeKpis, createRuns, humanizeTail, loadRuns, planRun, redact, runDir, stageEtaStats, transition, workerPrompt } from "../ops/mission-runner.mjs";
+import { decide, logHealEvent, nextHealthyAgent, singleFlight, summarizeFailure, writeRolloverHandoff } from "../ops/watchdog.mjs";
 import { computeZeroTokenQuotaReport } from "../ops/quota-meter.mjs";
 import { getSwitchboardState, toggleMcp, toggleSkill } from "../ops/switchboard.mjs";
+import {
+  buildOtpAuthUri,
+  createPairingStore,
+  generateTotpSecret,
+  loadSecurityFlags,
+  loadTotpSecret,
+  renderQrSvg,
+  saveSecurityFlags,
+  saveTotpSecret,
+  verifyTotp,
+} from "../ops/qr-totp.mjs";
+import {
+  analyzePromptSensitivity,
+  buildFleetTree,
+  buildMizanTakeoverPayload,
+  detectLanIpv4,
+  pickRecommendedFleetFallback,
+  resolveQrBaseOrigin,
+  routeCommandWithGuard,
+} from "../ops/super-view-core.mjs";
 
 function expandHome(p) {
   if (!p) return p;
@@ -31,12 +53,52 @@ const __dirname = path.dirname(__filename);
 const BRAIN_ROOT = process.env.BRAIN_ROOT ? path.resolve(process.env.BRAIN_ROOT) : path.resolve(__dirname, "..");
 const OPS_DIR = path.join(BRAIN_ROOT, "ops");
 const TAILSCALE_MODE = process.env.BRAIN_AC_TAILSCALE === "1";
-const HOST = TAILSCALE_MODE ? "0.0.0.0" : "127.0.0.1";
+const HOST = process.env.BRAIN_AC_HOST || "127.0.0.1";
 const PORT = process.env.BRAIN_AC_PORT !== undefined ? Number(process.env.BRAIN_AC_PORT) : 4321;
 const EXTRA_ALLOWED_HOSTS = String(process.env.BRAIN_AC_ALLOWED_HOSTS || "")
   .split(",")
   .map((s) => s.trim().toLowerCase())
   .filter(Boolean);
+const RAW_PUBLIC_URL = String(process.env.BRAIN_AC_PUBLIC_URL || "").trim().replace(/\/+$/, "");
+const PUBLIC_URL = /^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(RAW_PUBLIC_URL) ? RAW_PUBLIC_URL : "";
+const UI_FEATURES_PATH = path.join(OPS_DIR, "UI-FEATURES.json");
+const HAS_SUPER_VIEW = fs.existsSync(path.join(__dirname, "super.html"));
+let DETECTED_BRANCH = "main";
+try {
+  const headText = fs.readFileSync(path.join(BRAIN_ROOT, ".git", "HEAD"), "utf8").trim();
+  const m = headText.match(/^ref:\s+refs\/heads\/(.+)$/);
+  if (m) DETECTED_BRANCH = m[1].trim();
+} catch {}
+
+const DEFAULT_UI_FEATURES = {
+  schema: "mizan.ui-features.v1",
+  defaultChannel: "founder-lab",
+  features: [
+    { id: "zen-ma-operate", title: "Zen Ma Calm Layout & Operate Queue", titleAr: "واجهة Zen Ma الهادئة وصف المهام", channel: "public", ownerFile: "action-center/plugins/zen-ma.js" },
+    { id: "arena-models", title: "Multi-Model Arena (SSE Comparison)", titleAr: "مقارنة النماذج المباشرة (Arena)", channel: "public", ownerFile: "action-center/index.html" },
+    { id: "qr-totp-offline", title: "60s QR Pairing + Offline RFC 6238 TOTP 2FA", titleAr: "ربط QR + توثيق ثنائي بدون إنترنت", channel: "public", ownerFile: "ops/qr-totp.mjs" },
+    { id: "super-view", title: "Mizan Super-View Spatial Tree (/super)", titleAr: "شجرة Mizan Super-View التفاعلية (/super)", channel: "rnd", href: "/super", ownerFile: "action-center/super.html", manifestRef: "ops/RND-PUBLIC-MANIFEST.json" },
+    { id: "ui-inspector", title: "Live UI Origin Inspector & Graduation Panel", titleAr: "فاحص العناصر وترقية المزايا (PUBLIC vs R&D)", channel: "rnd", ownerFile: "ops/UI-FEATURES.json" },
+    { id: "founder-telemetry", title: "Founder Telemetry, Meta-Cognition & Fleet Switchboard", titleAr: "مؤشرات المؤسس والتحكم في الـ MCPs", channel: "rnd", ownerFile: "action-center/server.mjs" },
+  ],
+};
+
+function loadUiFeatures() {
+  try {
+    const raw = fs.readFileSync(UI_FEATURES_PATH, "utf8").replace(/^\uFEFF/, "");
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.features)) return parsed;
+  } catch {}
+  return DEFAULT_UI_FEATURES;
+}
+
+function saveUiFeatures(cfg) {
+  fs.mkdirSync(OPS_DIR, { recursive: true });
+  const tmp = `${UI_FEATURES_PATH}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+  fs.renameSync(tmp, UI_FEATURES_PATH);
+  return cfg;
+}
 
 function loadOrCreateToken() {
   const tokenPath = path.join(OPS_DIR, ".ac-token");
@@ -59,16 +121,23 @@ function isTailscaleIpv4(ip) {
   return b >= 64 && b <= 127;
 }
 
+let _tsIpCache = { ts: 0, ip: null };
 function detectTailscaleIp() {
+  const now = Date.now();
+  if (_tsIpCache.ts && now - _tsIpCache.ts < 30_000) return _tsIpCache.ip;
+  let found = null;
   const ifaces = os.networkInterfaces();
   for (const list of Object.values(ifaces)) {
     for (const iface of list || []) {
       if (iface.family === "IPv4" && !iface.internal && isTailscaleIpv4(iface.address)) {
-        return iface.address;
+        found = iface.address;
+        break;
       }
     }
+    if (found) break;
   }
-  return null;
+  _tsIpCache = { ts: now, ip: found };
+  return found;
 }
 
 function matchesExtraHost(h) {
@@ -83,7 +152,7 @@ function isAllowedHostname(hostname, { allowTunnel = false } = {}) {
   if (isTailscaleIpv4(h)) return true;
   if (h.endsWith(".ts.net")) return true;
   if (matchesExtraHost(h)) return true;
-  if (allowTunnel && h.endsWith(".trycloudflare.com")) return true;
+  // Wildcard *.trycloudflare.com removed (P2 security hardening); use explicit BRAIN_AC_ALLOWED_HOSTS.
   return false;
 }
 
@@ -115,6 +184,9 @@ function checkHostAndOrigin(req, pathname = "/") {
   }
   const rawOrigin = req.headers.origin;
   if (rawOrigin) {
+    if (pathname.startsWith("/api/web-bridge/") && /^chrome-extension:\/\/[a-z]{32}$/i.test(rawOrigin)) {
+      return { ok: true };
+    }
     try {
       const originHost = new URL(rawOrigin).hostname;
       const okOrigin = isMcp ? isAllowedMcpOrigin(originHost) : isAllowedHostname(originHost);
@@ -157,9 +229,12 @@ const PORT_BLOCK_STEP = 10;
 const ALLOCATED_PORT_BLOCKS = new Map(); // workerId -> basePort
 const FS_TYPE_CACHE = new Map(); // driveRoot -> fsType string
 const ACTIVE_WORKERS = new Map(); // workerId -> { id, pid, personaId, personaName, cliRunner, project, worktreePath, branch, portBase, fsWarning, status, startedAt, startedMs, lastOutputAt, lastSnippet, recentLines, errorCounts, blockerReason, stallNotified, exitCode, logFile, proc }
+const WEB_BRIDGE_QUEUE = [];
+const WEB_BRIDGE_TABS = new Set();
 const ARENA_RUNS = new Map(); // runId -> { id, prompt, project, createdAt, models: { [id]: { status, text, latencyMs, startedAt, error } }, clients: Set<res> }
 const NOTIFIED_STALLS = new Set();
 const DISMISSED_DISCOVERED = new Map(); // id -> mtimeMs
+const PAIRING_STORE = createPairingStore({ ttlMs: 60_000, maxCodes: 10 });
 let discoveryCache = { ts: 0, sessions: [] };
 
 function readHeadAndTail(filePath, headBytes = 4096, tailBytes = 24576) {
@@ -363,7 +438,7 @@ function discoverClaudeCodeSessions(projects, cutoffMs) {
     const ageMs = Date.now() - c.mtimeMs;
     const isRunning = ageMs < 20_000;
     const isWaiting = !isRunning && (pendingToolUse || /[?؟]\s*$/.test(lastText));
-    const sessId = `CC-${c.file.replace(/\.jsonl$/, "").slice(0, 8)}`;
+    const sessId = `CC-${c.file.replace(/\.jsonl$/, "").slice(0, 12)}`; // matches session-hook.mjs id (CC-<12>)
     const dismissedAt = DISMISSED_DISCOVERED.get(sessId);
     const suppressed = dismissedAt && dismissedAt >= c.mtimeMs;
     const status = suppressed ? "idle" : isWaiting ? "waiting_input" : isRunning ? "running" : "idle";
@@ -388,6 +463,57 @@ function discoverClaudeCodeSessions(projects, cutoffMs) {
   return out;
 }
 
+function discoverCodexSessions(projects, cutoffMs) {
+  const baseDir = process.env.BRAIN_AC_CODEX_SESSIONS_DIR
+    ? path.resolve(process.env.BRAIN_AC_CODEX_SESSIONS_DIR)
+    : path.join(os.homedir(), ".codex", "sessions");
+  if (!fs.existsSync(baseDir)) return [];
+  const candidates = [];
+  const walk = (dir, depth = 0) => {
+    if (depth > 4) return;
+    let ents = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of ents) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full, depth + 1);
+      else if (ent.isFile() && ent.name.endsWith(".jsonl")) {
+        try {
+          const st = fs.statSync(full);
+          if (st.mtimeMs >= cutoffMs) candidates.push({ full, file: ent.name, mtimeMs: st.mtimeMs });
+        } catch {}
+      }
+    }
+  };
+  walk(baseDir, 0);
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const out = [];
+  for (const c of candidates.slice(0, 6)) {
+    const head = readHeadUtf8(c.full, 8192);
+    let cwd = "";
+    const mCwd = head.match(/"cwd"\s*:\s*"([^"]+)"/);
+    if (mCwd) cwd = mCwd[1].replace(/\\\\/g, "\\");
+    const project = matchProjectFromText(cwd + "\n" + head, projects) || "Personal Venture OS";
+    const ageMs = Date.now() - c.mtimeMs;
+    const isRunning = ageMs < 30_000;
+    const sessId = `CDX-${c.file.replace(/\.jsonl$/, "").slice(-10)}`;
+    out.push({
+      id: sessId,
+      project,
+      agentId: "codex",
+      role: `Codex (${sessId.slice(-6)})`,
+      status: isRunning ? "running" : "idle",
+      currentTask: cwd ? `Workspace: ${path.basename(cwd)}` : `Codex session ${sessId}`,
+      blockerReason: null,
+      lastTool: "codex",
+      lastEvent: "session",
+      branch: "live-codex",
+      updatedAt: new Date(c.mtimeMs).toISOString(),
+      _discoveredMtime: c.mtimeMs,
+    });
+  }
+  return out;
+}
+
 const SESSION_WINDOW_MS = Number(process.env.MIZAN_SESSION_WINDOW_MS || 15 * 60 * 1000);
 
 function discoverLiveSessions(projects) {
@@ -397,16 +523,21 @@ function discoverLiveSessions(projects) {
   const sessions = [
     ...discoverAntigravitySessions(projects, cutoffMs),
     ...discoverClaudeCodeSessions(projects, cutoffMs),
+    ...discoverCodexSessions(projects, cutoffMs),
   ];
   discoveryCache = { ts: now, sessions };
   return sessions;
 }
+
+// ponytail: synthetic/test rows never reach the UI.
+const TEST_SESSION_RE = /^(CC-TEST|ALT-BUDGET|mizan-pve-r2-)/i;
 
 function mergeSessions(stored, discovered) {
   const now = Date.now();
   const byId = new Map();
   for (const s of stored || []) {
     const id = String(s.id || "");
+    if (TEST_SESSION_RE.test(id) || s.testMode === true) continue;
     // Auto-prune dead managed worker ghosts from previous server runs
     if (id.startsWith("W-") && !ACTIVE_WORKERS.has(id)) continue;
     // Expire stale auto-discovered CC-*/AG-* ghosts older than SESSION_WINDOW_MS (unless missing updatedAt)
@@ -418,8 +549,9 @@ function mergeSessions(stored, discovered) {
   }
   for (const d of discovered || []) {
     const existing = byId.get(d.id);
+    if (TEST_SESSION_RE.test(String(d.id || ""))) continue;
     if (!existing || Date.parse(d.updatedAt) >= Date.parse(existing.updatedAt || 0)) {
-      byId.set(d.id, d);
+      byId.set(d.id, existing?.activeSubagents ? { ...d, activeSubagents: existing.activeSubagents } : d);
     }
   }
   return Array.from(byId.values()).sort((a, b) => Date.parse(b.updatedAt || 0) - Date.parse(a.updatedAt || 0));
@@ -523,6 +655,7 @@ function tripCircuitBreaker(worker, reason) {
     summary: worker.blockerReason,
   });
   sendOptionalPushAlert(`Brain v2 Circuit Breaker: ${worker.project}`, `[${worker.personaName}] ${reason}`);
+  runIntervene(worker, "circuit_breaker");
 }
 
 function ensureWorktreeGitExclude(projectPath) {
@@ -901,6 +1034,11 @@ function searchKnowledgeLocal(query, limit = 8) {
   return hits.slice(0, cap);
 }
 
+// A session whose last event ended the turn is idle, not stuck.
+function isIdleSession(s) {
+  return s?.lastEvent === "Stop" || s?.lastEvent === "SessionEnd" || s?.status === "idle" || s?.status === "done" || String(s?.currentTask || "").startsWith("Turn finished");
+}
+
 function runStallWatchdog() {
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
@@ -917,6 +1055,7 @@ function runStallWatchdog() {
       const silentSec = Math.round((now - (w.lastOutputAt || now)) / 1000);
       w.status = "stalled";
       w.blockerReason = `No log output for ${silentSec}s${w.lastSnippet ? ` | Last: ${w.lastSnippet}` : ""}`;
+      runIntervene(w, "stall");
       const match = (sessData.sessions || []).find((s) => s.id === w.id);
       if (match) {
         match.status = "stalled";
@@ -936,6 +1075,7 @@ function runStallWatchdog() {
 
   for (const s of sessData.sessions || []) {
     if (s.status !== "running") continue;
+    if (isIdleSession(s)) continue;
     const worker = ACTIVE_WORKERS.get(s.id);
     if (worker && worker.status === "running") continue;
     const updatedMs = Date.parse(s.updatedAt || "");
@@ -994,6 +1134,9 @@ function computeNeedsAttention(liveSessions, decisions, workers) {
 
   for (const s of liveSessions?.sessions || []) {
     if (!ALERT_STATUSES.has(s.status)) continue;
+    if (s.status === "stalled" && isIdleSession(s)) continue;
+    // Normal completed Antigravity chat replies should not trigger the red NEEDS ATTENTION banner.
+    if (s.status === "waiting_input" && String(s.agentId || "").toLowerCase() === "antigravity") continue;
     if (String(s.id || "").startsWith("CC-") && activeClaudeProjects.has(String(s.project || "").toLowerCase())) continue;
     seen.add(s.id);
     const reason = s.blockerReason || s.currentTask || s.status;
@@ -1321,7 +1464,18 @@ function resolveCodexExecutable() {
         return cachedCodexBin;
       }
     } catch {}
-    cachedCodexBin = { cmd: "codex.cmd", shell: true };
+    try {
+      const found = execFileSync("where.exe", ["codex.exe"], { encoding: "utf8", timeout: 2000, windowsHide: true })
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .find((p) => p && fs.existsSync(p));
+      if (found) {
+        cachedCodexBin = { cmd: found, shell: false };
+        return cachedCodexBin;
+      }
+    } catch {}
+    // Fail closed: never invoke codex.cmd with shell:true (prevents cmd.exe metachar injection).
+    cachedCodexBin = { cmd: null, shell: false };
     return cachedCodexBin;
   }
   cachedCodexBin = { cmd: "codex", shell: false };
@@ -1364,6 +1518,9 @@ function extractReadableSnippetFromLine(line) {
       if (ev.type === "result" && typeof ev.result === "string") {
         return ev.result.trim().split(/\r?\n/).pop() || "";
       }
+      if (ev.type === "message" && ev.role === "assistant" && typeof ev.content === "string") {
+        return ev.content.trim().split(/\r?\n/).pop() || "";
+      }
       return "";
     } catch {}
   }
@@ -1380,6 +1537,7 @@ function extractWorkerTelemetryAndAnswer(rawLog, cliRunner = "") {
   let hasExplicitCost = false;
   let measured = false;
   const jsonTexts = [];
+  let geminiText = "";
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
@@ -1416,6 +1574,19 @@ function extractWorkerTelemetryAndAnswer(rawLog, cliRunner = "") {
       outputTokens += Number(ev.usage.output_tokens || 0);
       cacheReadTokens += Number(ev.usage.cached_input_tokens || 0);
       measured = true;
+    }
+
+    // Gemini -o stream-json: assistant deltas, then one result event with stats
+    if (ev.type === "message" && ev.role === "assistant" && typeof ev.content === "string") {
+      geminiText += ev.content;
+    }
+    if (ev.type === "result" && ev.stats && !ev.usage) {
+      inputTokens += Number(ev.stats.input_tokens || 0);
+      outputTokens += Number(ev.stats.output_tokens || 0);
+      cacheReadTokens += Number(ev.stats.cached || 0);
+      measured = true;
+      if (geminiText.trim()) jsonTexts.push(geminiText.trim());
+      geminiText = "";
     }
 
     // Claude --output-format json
@@ -1512,16 +1683,37 @@ function buildCliCommand(cliRunner, promptText, cwd, opts = {}) {
   }
   if (cliRunner === "codex") {
     const cx = resolveCodexExecutable();
+    if (!cx.cmd) return null;
+    // Isolate headless Codex workers from broken external rmcp transports (prevents rmcp::transport fatal exit 1).
+    const mcpIsolate = opts.enableMcp ? [] : ["-c", "mcp_servers={}"];
     const extra = allowEdits
-      ? ["-C", cwd, "-s", "workspace-write", "--skip-git-repo-check"]
-      : ["-C", cwd, "-s", "read-only", "--skip-git-repo-check"];
+      ? [...mcpIsolate, "-C", cwd, "-s", "workspace-write", "--skip-git-repo-check", ...(opts.extraDirs || []).flatMap((d) => ["--add-dir", d])] // run dir: RESULT.md
+      : [...mcpIsolate, "-C", cwd, "-s", "read-only", "--skip-git-repo-check"];
     const args = structured ? ["exec", "--json", ...extra, promptText] : ["exec", ...extra, promptText];
     return { cmd: cx.cmd, args, cwd, shell: cx.shell, closeStdin: true, outputFormat: structured ? "json" : "text" };
+  }
+  if (cliRunner === "gemini") {
+    // Prompt goes over stdin only (never argv): gemini.ps1 is a script launcher.
+    // ponytail: auto_edit approves file edits but not shell; switch to yolo only behind a sandbox.
+    const exe = opts.exe || (isWin ? "" : "gemini");
+    if (!exe) return null;
+    const args = [
+      "-o", structured ? "stream-json" : "text",
+      "--approval-mode", allowEdits ? "auto_edit" : "plan",
+      ...(opts.extraDirs || []).flatMap((d) => ["--include-directories", d]),
+    ];
+    const ps1 = /\.ps1$/i.test(exe);
+    return {
+      cmd: ps1 ? "powershell" : exe,
+      args: ps1 ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", exe, ...args] : args,
+      cwd, shell: false, stdinPrompt: promptText, closeStdin: true, outputFormat: structured ? "json" : "text",
+    };
   }
   if (cliRunner === "claude") {
     const addDirArgs = [];
     const dirs = new Set(getAllowedReadDirs());
     if (cwd && fs.existsSync(cwd)) dirs.add(path.resolve(cwd));
+    for (const d of opts.extraDirs || []) dirs.add(path.resolve(d)); // mission run dir: BRIEF.md in, RESULT.md out
     for (const d of dirs) {
       addDirArgs.push("--add-dir", d);
     }
@@ -1773,9 +1965,18 @@ function buildHierarchy(projects, sessions, directives, fleetAgents) {
     unreadByProject[key] = (unreadByProject[key] || 0) + 1;
   }
 
+  const matchedProjectKeys = new Set();
   const nodes = (projects || []).map((pr) => {
+    const prKey = pr.project.toLowerCase();
+    const prPathNorm = pr.path ? path.resolve(pr.path).toLowerCase() : "";
     const projSessions = (sessions.sessions || [])
-      .filter((s) => s.project.toLowerCase() === pr.project.toLowerCase())
+      .filter((s) => {
+        const sProj = String(s.project || "").toLowerCase();
+        const sRoot = s.gitRoot ? path.resolve(s.gitRoot).toLowerCase() : s.cwd ? path.resolve(s.cwd).toLowerCase() : "";
+        const hit = sProj === prKey || (prPathNorm && sRoot && (sRoot === prPathNorm || sRoot.startsWith(prPathNorm + path.sep)));
+        if (hit) matchedProjectKeys.add(s.id);
+        return hit;
+      })
       .map((s) => ({
         ...s,
         agentName: agentMap[s.agentId]?.name || s.agentId,
@@ -1791,6 +1992,36 @@ function buildHierarchy(projects, sessions, directives, fleetAgents) {
       sessions: projSessions,
     };
   });
+
+  // Auto-group any live sessions whose gitRoot/cwd is not manually listed in active-projects.md
+  const adHocGroups = new Map();
+  for (const s of sessions.sessions || []) {
+    if (matchedProjectKeys.has(s.id)) continue;
+    const groupPath = s.gitRoot || s.cwd || "";
+    const groupName = s.project || (groupPath ? path.basename(groupPath) : "Unassigned");
+    const key = (groupPath || groupName).toLowerCase();
+    if (!adHocGroups.has(key)) {
+      adHocGroups.set(key, {
+        project: groupName,
+        path: groupPath,
+        stack: "Auto-discovered",
+        handoff: null,
+        autoDiscovered: true,
+        activeCount: 0,
+        unreadDirectives: unreadByProject[groupName] || 0,
+        sessions: [],
+      });
+    }
+    const g = adHocGroups.get(key);
+    const enriched = {
+      ...s,
+      agentName: agentMap[s.agentId]?.name || s.agentId,
+      quotaState: agentMap[s.agentId]?.quotaState || "green",
+    };
+    g.sessions.push(enriched);
+    if (enriched.status === "running") g.activeCount += 1;
+  }
+  nodes.push(...adHocGroups.values());
 
   // Sort active projects first
   nodes.sort((a, b) => b.activeCount - a.activeCount || b.sessions.length - a.sessions.length);
@@ -1974,7 +2205,134 @@ function getCachedQuotaMeter() {
   return cachedQuotaMeter;
 }
 
+let fullStateCache = { ts: 0, sig: "", data: null };
+const FULL_STATE_CACHE_TTL_MS = 1500;
+function invalidateStateCache() {
+  fullStateCache = { ts: 0, sig: "", data: null };
+}
+function computeOpsMtimeSig() {
+  const probe = (p) => {
+    try { const s = fs.statSync(p); return `${s.mtimeMs}:${s.size}`; } catch { return "0"; }
+  };
+  return [
+    probe(OPS_DIR),
+    probe(ACTIVITY_LOG_PATH),
+    probe(path.join(BRAIN_ROOT, "LESSONS-PENDING.jsonl")),
+    probe(path.join(BRAIN_ROOT, "LESSONS.md")),
+    probe(path.join(BRAIN_ROOT, "active-projects.md")),
+    probe(path.join(OPS_DIR, "DECISION-QUEUE.json")),
+    probe(path.join(OPS_DIR, "DIRECTIVES.json")),
+    probe(path.join(OPS_DIR, "LIVE-SESSIONS.json")),
+    probe(path.join(OPS_DIR, "EXECUTION-BOARD.json")),
+    probe(path.join(OPS_DIR, "FLEET-STATUS.json")),
+    probe(UI_FEATURES_PATH),
+    String(ACTIVE_WORKERS.size),
+  ].join("|");
+}
+
+function buildDemoSafeState(raw) {
+  const nowIso = new Date().toISOString();
+  const demoProjects = [
+    {
+      project: "Acme SaaS Starter",
+      path: "~/workspace/acme-saas",
+      stack: "Next.js 16 · Node 24 · Postgres",
+      notes: "Clean OSS Demo Workspace",
+      board: {
+        project: "Acme SaaS Starter",
+        phases: [{
+          id: "demo-p1",
+          title: "Phase 1: Core API & Auth",
+          tasks: [
+            { id: "t1", title: "Ship OAuth + RBAC smoke tests", status: "done" },
+            { id: "t2", title: "Add rate-limited billing webhook", status: "in_progress" },
+          ],
+        }],
+      },
+    },
+    {
+      project: "Open-Source API Kit",
+      path: "~/workspace/oss-api-kit",
+      stack: "TypeScript · SQLite · Playwright",
+      notes: "Public Demo Repository",
+      board: {
+        project: "Open-Source API Kit",
+        phases: [{
+          id: "demo-p2",
+          title: "Release v1.0 Checklist",
+          tasks: [
+            { id: "t3", title: "Verify zero-dep CLI installer", status: "done" },
+          ],
+        }],
+      },
+    },
+  ];
+  return {
+    serverTime: nowIso,
+    demoSafeMode: true,
+    needsAttention: [],
+    arenaModels: raw.arenaModels || [],
+    arenaHistory: [],
+    recentActivity: [
+      { ts: nowIso, category: "system", project: "Acme SaaS Starter", summary: "Demo workspace verified (64/64 QA checks PASS)" },
+    ],
+    brain: { projectCount: demoProjects.length, lessonCount: 14, healthy: true },
+    projects: demoProjects,
+    healthSnapshot: { ok: true, mode: "public-demo" },
+    modelRegistry: raw.modelRegistry || null,
+    personas: { maxConcurrentWorkers: 3, personas: [] },
+    founderProfile: null,
+    missionWorkers: [],
+    liveSessions: {
+      sessions: [
+        {
+          id: "DEMO-AGY",
+          project: "Acme SaaS Starter",
+          agentId: "antigravity",
+          role: "Lead Coordinator (Demo)",
+          status: "running",
+          currentTask: "Verifying Phase 1 integration tests (64/64 PASS)",
+          branch: "demo",
+          updatedAt: nowIso,
+        },
+      ],
+    },
+    directives: { items: [], broadcast: null },
+    decisions: { items: [] },
+    fleet: {
+      agents: [
+        { id: "antigravity", name: "Antigravity", quotaState: "green", role: "Lead Coordinator" },
+        { id: "claude-code", name: "Claude Code", quotaState: "green", role: "Multi-File Builder" },
+        { id: "codex", name: "Codex", quotaState: "green", role: "Independent Reviewer" },
+      ],
+    },
+    layoutPlugins: raw.layoutPlugins || [],
+    uiChannel: {
+      branch: "public",
+      hasSuperView: raw.uiChannel?.hasSuperView || false,
+      defaultChannel: "public-demo",
+      features: (raw.uiChannel?.features || []).filter((f) => f.channel === "public"),
+    },
+    security: {
+      hardened: true,
+      dnsRebindingGuard: true,
+      csrfOriginGuard: true,
+      policyLoaded: true,
+      tailscaleMode: false,
+      tailscaleIp: null,
+      publicUrl: null,
+      pushWebhookConfigured: false,
+      remoteMcp: raw.security?.remoteMcp || { endpoint: "/mcp", toolsCount: 5, shellExecAllowed: false },
+    },
+  };
+}
+
 function getFullState() {
+  const now = Date.now();
+  const sig = computeOpsMtimeSig();
+  if (fullStateCache.data && fullStateCache.sig === sig && now - fullStateCache.ts < FULL_STATE_CACHE_TTL_MS) {
+    return fullStateCache.data;
+  }
   runStallWatchdog();
   const board = readJson(path.join(OPS_DIR, "EXECUTION-BOARD.json"), { phases: [] });
   const fleet = readJson(path.join(OPS_DIR, "FLEET-STATUS.json"), { agents: [] });
@@ -2022,7 +2380,7 @@ function getFullState() {
     };
   });
 
-  return {
+  const snapshot = {
     serverTime: new Date().toISOString(),
     board,
     projectBoards,
@@ -2052,6 +2410,12 @@ function getFullState() {
     personas: readJson(path.join(OPS_DIR, "PERSONAS.json"), { maxConcurrentWorkers: 3, personas: [] }),
     founderProfile: computeFounderProfile(),
     missionWorkers,
+    uiChannel: {
+      branch: DETECTED_BRANCH,
+      hasSuperView: HAS_SUPER_VIEW,
+      defaultChannel: loadUiFeatures().defaultChannel || "founder-lab",
+      features: loadUiFeatures().features || [],
+    },
     security: {
       hardened: true,
       dnsRebindingGuard: true,
@@ -2059,37 +2423,834 @@ function getFullState() {
       policyLoaded: Boolean(loadEnterprisePolicy()),
       tailscaleMode: TAILSCALE_MODE,
       tailscaleIp: detectTailscaleIp(),
+      publicUrl: PUBLIC_URL || null,
       pushWebhookConfigured: Boolean(readText(path.join(OPS_DIR, ".notify-webhook")).trim()),
       remoteMcp: {
         endpoint: "/mcp",
         transport: "streamable-http",
         auth: "Bearer",
-        toolsCount: 5,
+        toolsCount: REMOTE_MCP_TOOLS.length,
         shellExecAllowed: false,
       },
     },
   };
+  fullStateCache = { ts: Date.now(), sig, data: snapshot };
+  return snapshot;
 }
 
 function parseBody(req) {
   return new Promise((resolve, reject) => {
     let raw = "";
+    let tooLarge = false;
     req.on("data", (chunk) => {
+      if (tooLarge) return;
       raw += chunk;
       if (raw.length > 1_000_000) {
-        reject(new Error("Payload too large"));
-        req.destroy();
+        tooLarge = true;
+        raw = "";
       }
     });
     req.on("end", () => {
+      if (tooLarge) {
+        reject(Object.assign(new Error("Payload too large (max 1 MB)"), { statusCode: 413 }));
+        return;
+      }
       try {
         resolve(raw ? JSON.parse(raw) : {});
       } catch {
-        reject(new Error("Invalid JSON"));
+        reject(Object.assign(new Error("Invalid JSON body"), { statusCode: 400 }));
       }
     });
     req.on("error", reject);
   });
+}
+
+// ---- Mission Runs orchestration (ops/mission-runner.mjs + ops/watchdog.mjs) -------------------
+async function launchMission(body, internal = {}) {
+  const project = String(body.project || "").trim();
+  const registeredProjects = parseActiveProjects(readText(path.join(BRAIN_ROOT, "active-projects.md")));
+  const byName = registeredProjects.find((p) => p.project.toLowerCase() === project.toLowerCase());
+  const requestedRaw = expandHome(String(body.projectPath || "").trim());
+  const candidatePath = requestedRaw || byName?.path || "";
+  const allowedRoots = new Set(
+    registeredProjects
+      .map((p) => p.path)
+      .filter(Boolean)
+      .map((p) => path.resolve(p).toLowerCase())
+  );
+  if (internal?.allowBrainRoot || /^(brain|brain v2|personal venture os|mizan)$/i.test(project)) {
+    allowedRoots.add(path.resolve(BRAIN_ROOT).toLowerCase());
+  }
+  if (!candidatePath) {
+    return { status: 400, body: { error: `Project '${project || "unknown"}' has no registered projectPath in active-projects.md (fail-closed UX-015 guard)` } };
+  }
+  const projectPath = path.resolve(candidatePath);
+  if (!allowedRoots.has(projectPath.toLowerCase())) {
+    return { status: 400, body: { error: `Unregistered projectPath rejected (fail-closed containment guard): ${projectPath}` } };
+  }
+  const goal = String(body.goal || "").trim();
+  const personaIds = Array.isArray(body.personaIds) ? body.personaIds.slice(0, 3) : [];
+  if (!goal || !personaIds.length) {
+    return { status: 400, body: { error: "goal and 1-3 personaIds are required" } };
+  }
+  if (!fs.existsSync(projectPath)) {
+    return { status: 400, body: { error: `Project path does not exist: ${projectPath}` } };
+  }
+
+  const policy = loadEnterprisePolicy();
+  const maxWorkers = policy?.maxConcurrentWorkers || 3;
+  const runningCount = Array.from(ACTIVE_WORKERS.values()).filter((w) => w.status === "running").length;
+  if (runningCount + personaIds.length > maxWorkers) {
+    return { status: 409, body: { error: `Concurrency cap reached (max ${maxWorkers} active workers; currently ${runningCount} running)` } };
+  }
+
+  const personasCfg = readJson(path.join(OPS_DIR, "PERSONAS.json"), { personas: [] });
+  const pMap = Object.fromEntries((personasCfg.personas || []).map((p) => [p.id, p]));
+  fs.mkdirSync(MISSION_LOGS_DIR, { recursive: true });
+
+  const launched = [];
+  const workers = [];
+  const errors = [];
+  const useWorktree = Boolean(body.useWorktree);
+  const fsWarning = detectFsHazard(projectPath);
+  const cliOverride = ["claude", "opencode", "codex", "gemini"].includes(String(body.cliOverride || "").toLowerCase())
+    ? String(body.cliOverride).toLowerCase()
+    : null;
+  const modelOverride = typeof body.modelOverride === "string" && body.modelOverride.trim() ? body.modelOverride.trim() : null;
+  const resumeSessionId = typeof body.resumeSessionId === "string" && body.resumeSessionId.trim() ? body.resumeSessionId.trim() : null;
+  const handoffPath = path.join(projectPath, "HANDOFF.md");
+  const handoffSnippet = body.sourceSessionId && fs.existsSync(handoffPath)
+    ? `\n\n--- Context Bridge (HANDOFF.md) ---\n${readText(handoffPath).slice(0, 1400)}`
+    : "";
+  for (const pid of personaIds) {
+    const persona = pMap[pid];
+    if (!persona) {
+      errors.push({ personaId: pid, error: `Unknown persona: ${pid}` });
+      continue;
+    }
+    let effectiveRunner = cliOverride || persona.cliRunner;
+    // gemini is a removable plugin: disabled, unregistered or exe missing -> its fallback runner, no error.
+    const geminiPlugin = effectiveRunner === "gemini" ? resolvePlugin("gemini-cli", { brainRoot: BRAIN_ROOT }) : null;
+    if (geminiPlugin && !geminiPlugin.available) effectiveRunner = cliForAgent(geminiPlugin.fallback) || "codex";
+    const agentLabel = effectiveRunner === persona.cliRunner ? persona.preferredAgent || persona.cliRunner : agentForCli(effectiveRunner) || effectiveRunner;
+    const workerId = `W-${Date.now().toString(36).toUpperCase()}-${pid.slice(0, 4).toUpperCase()}`;
+    const portBlock = allocatePortBlock(workerId);
+    let wtInfo = null;
+    const logFile = path.join(MISSION_LOGS_DIR, `${workerId}.log`);
+    try {
+      wtInfo = useWorktree ? createIsolatedWorktree(projectPath, workerId) : null;
+      const runCwd = wtInfo ? wtInfo.worktreePath : projectPath;
+      const fullPrompt = internal.promptText || `${persona.promptPrefix}\n\nProject: ${project}\nMission Goal: ${goal}\nAllocated Port Block: ${portBlock.range} (use MIZAN_PORT=${portBlock.base})\nRules: Stay strictly within scope. Format your answer cleanly in Markdown (use tables/mermaid diagrams when helpful).${handoffSnippet}`;
+      const spec = buildCliCommand(effectiveRunner, fullPrompt, runCwd, {
+        isWorktree: Boolean(wtInfo),
+        readonly: Boolean(persona.readonly),
+        structuredOutput: true,
+        model: effectiveRunner === "claude" ? modelOverride : null,
+        resumeSessionId: effectiveRunner === "claude" ? resumeSessionId : null,
+        exe: geminiPlugin?.exe || null,
+        extraDirs: internal.runId ? [runDir(BRAIN_ROOT, internal.runId)] : [],
+      });
+      if (!spec) {
+        throw new Error(`Unsupported CLI runner: ${effectiveRunner}`);
+      }
+
+      fs.writeFileSync(
+        logFile,
+        `=== ${workerId} | ${persona.name} (${effectiveRunner}) ===\nProject: ${project} (${runCwd})\nPort Block: ${portBlock.range} (MIZAN_PORT=${portBlock.base})\n${wtInfo ? `Worktree Branch: ${wtInfo.branch}\n` : ""}${fsWarning ? `FS Warning: ${fsWarning}\n` : ""}Goal: ${goal}\n\n`,
+        "utf8"
+      );
+      const outStream = fs.createWriteStream(logFile, { flags: "a" });
+
+      const proc = spawn(spec.cmd, spec.args, {
+        cwd: spec.cwd,
+        shell: Boolean(spec.shell),
+        env: {
+          ...process.env,
+          MIZAN_PORT: String(portBlock.base),
+          PORT: String(portBlock.base),
+          MIZAN_PORT_RANGE: portBlock.range,
+        },
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      if (proc.stdin) {
+        if (spec.stdinPrompt) {
+          try { proc.stdin.write(spec.stdinPrompt + "\n"); } catch {}
+        }
+        if (spec.closeStdin) {
+          try { proc.stdin.end(); } catch {}
+        }
+      }
+      proc.stdout.pipe(outStream, { end: false });
+      proc.stderr.pipe(outStream, { end: false });
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const worker = {
+        id: workerId,
+        pid: proc.pid || 0,
+        personaId: persona.id,
+        personaName: persona.name,
+        cliRunner: effectiveRunner,
+        readonly: Boolean(persona.readonly),
+        project,
+        goal: goal.slice(0, 140),
+        worktreePath: wtInfo ? wtInfo.worktreePath : null,
+        branch: wtInfo ? wtInfo.branch : "mission",
+        portBase: portBlock.base,
+        portRange: portBlock.range,
+        fsWarning,
+        status: "running",
+        startedAt: nowIso,
+        startedMs: nowMs,
+        lastOutputAt: nowMs,
+        lastSnippet: "",
+        finalAnswer: "",
+        usage: null,
+        recentLines: [],
+        errorCounts: new Map(),
+        blockerReason: null,
+        stallNotified: false,
+        exitCode: null,
+        logFile,
+        proc,
+        runId: internal.runId || null,
+        attempt: internal.attempt ?? null,
+        runClosed: false,
+      };
+      let capturedOutput = "";
+      const MAX_CAPTURE_CHARS = 512 * 1024;
+      const recordActivity = (chunk) => {
+        worker.lastOutputAt = Date.now();
+        if (worker.status === "stalled") {
+          worker.status = "running";
+          worker.blockerReason = null;
+        }
+        const textChunk = chunk.toString("utf8");
+        if (capturedOutput.length < MAX_CAPTURE_CHARS) {
+          capturedOutput += textChunk.slice(0, MAX_CAPTURE_CHARS - capturedOutput.length);
+        }
+        const lines = textChunk.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const readable = extractReadableSnippetFromLine(lines[i]);
+          if (readable) {
+            worker.lastSnippet = readable.slice(0, 120);
+            break;
+          }
+        }
+        for (const line of lines) {
+          const isJsonEvent = line.startsWith("{");
+          const isTelemetryLine = /^(?:step done \(|tool:\s*[a-z0-9_-]+$)/i.test(line.trim());
+          if (!isJsonEvent && !isTelemetryLine) {
+            const norm = line.toLowerCase().replace(/\d+/g, "#").slice(0, 100);
+            if (norm.length >= 3) {
+              worker.recentLines.push(norm);
+              if (worker.recentLines.length > 24) worker.recentLines.shift();
+              const trigram = detect3GramLoop(worker.recentLines);
+              if (trigram) {
+                tripCircuitBreaker(worker, `3-gram action loop (${trigram.count}x): ${trigram.signature}`);
+                break;
+              }
+            }
+            if (
+              /(?:error|exception|failed|typeerror|syntaxerror|eaddrinuse|err_)/i.test(line) &&
+              !/(?:failed to load skill|codex_core::session|rmcp::transport|experimentalwarning|deprecationwarning)/i.test(line)
+            ) {
+              const count = (worker.errorCounts.get(norm) || 0) + 1;
+              worker.errorCounts.set(norm, count);
+              if (count >= LOOP_ERROR_THRESHOLD) {
+                tripCircuitBreaker(worker, `Repeated error loop (${count}x): ${line.slice(0, 100)}`);
+                break;
+              }
+            }
+          }
+        }
+      };
+      proc.stdout.on("data", recordActivity);
+      proc.stderr.on("data", recordActivity);
+      ACTIVE_WORKERS.set(workerId, worker);
+      updateLiveSession({
+        id: workerId,
+        project,
+        agentId: agentLabel,
+        role: `${persona.name} (PID ${worker.pid})`,
+        status: "running",
+        currentTask: goal.slice(0, 120),
+        branch: worker.branch,
+        updatedAt: nowIso,
+      });
+      logActivity({
+        category: "control-plane",
+        action: "worker_spawned",
+        project,
+        agent: agentLabel,
+        status: "ok",
+        summary: `Spawned ${persona.name} (${effectiveRunner}) on ${worker.branch} (PID ${worker.pid})`,
+      });
+
+      proc.on("close", (code) => {
+        releasePortBlock(workerId);
+        if (worker.status !== "blocked" && worker.status !== "stopped") {
+          worker.status = code === 0 ? "done" : "failed";
+        }
+        worker.exitCode = code;
+        const extracted = extractWorkerTelemetryAndAnswer(capturedOutput, effectiveRunner);
+        worker.usage = extracted.usage;
+        if (code === 0 && extracted.finalAnswer) {
+          worker.finalAnswer = extracted.finalAnswer;
+        }
+        try {
+          const startedMs = worker.startedAt ? Date.parse(worker.startedAt) : Date.now();
+          const capMap = {
+            "claude-code": "deep-refactor",
+            codex: "verify-diff",
+            opencode: "boilerplate-docs",
+            antigravity: "browser-media",
+            cursor: "surgical-edit",
+          };
+          recordRouteOutcome({
+            capability: body.capability || capMap[agentLabel] || "deep-refactor",
+            agent: agentLabel,
+            passed: code === 0 && worker.status === "done",
+            durationMs: Math.max(0, Date.now() - startedMs),
+            project,
+            brainRoot: BRAIN_ROOT,
+          });
+        } catch {}
+        if (code === 0 && worker.status === "done") {
+          const u = extracted.usage;
+          const usageSuffix = u.measured
+            ? ` (${u.input_tokens} in / ${u.output_tokens} out, $${u.cost_usd.toFixed(4)})`
+            : "";
+          logActivity({
+            category: "control-plane",
+            action: "worker_completed",
+            project,
+            agent: agentLabel,
+            status: "ok",
+            summary: `${persona.name} completed${usageSuffix}`,
+            input_tokens: u.input_tokens,
+            output_tokens: u.output_tokens,
+            cost_usd: u.cost_usd,
+            token_measured: u.measured,
+          });
+        } else if (code !== 0 && worker.status !== "stopped") {
+          const u = extracted.usage;
+          logActivity({
+            category: "control-plane",
+            action: "worker_failed",
+            project,
+            agent: agentLabel,
+            status: "failed",
+            summary: `${persona.name} exited with code ${code}${worker.lastSnippet ? `: ${worker.lastSnippet}` : ""}`,
+            input_tokens: u.input_tokens,
+            output_tokens: u.output_tokens,
+            cost_usd: u.cost_usd,
+            token_measured: u.measured,
+          });
+        }
+        if (!outStream.writableEnded) {
+          outStream.end(`\n=== EXITED code=${code} at ${new Date().toISOString()} ===\n`);
+        }
+        if (worker.status !== "blocked" && worker.status !== "stopped") {
+          updateLiveSession({
+            id: workerId,
+            project,
+            agentId: agentLabel,
+            role: `${persona.name} (PID ${worker.pid})`,
+            status: code === 0 ? "idle" : "paused",
+            currentTask: `[exit=${code}] ${goal.slice(0, 100)}`,
+            branch: worker.branch,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+        if (worker.runId) onRunWorkerClose(worker, code).catch(() => {});
+      });
+
+      proc.on("error", (err) => {
+        releasePortBlock(workerId);
+        worker.status = "failed";
+        worker.exitCode = -1;
+        worker.blockerReason = `Spawn error: ${err.message}`;
+        worker.lastSnippet = err.message;
+        if (worker.runId) onRunWorkerClose(worker, -1).catch(() => {});
+        if (!outStream.writableEnded) {
+          outStream.end(`\n=== SPAWN ERROR: ${err.message} ===\n`);
+        }
+        updateLiveSession({
+          id: workerId,
+          project,
+          agentId: persona.preferredAgent,
+          role: `${persona.name} (ERROR)`,
+          status: "paused",
+          currentTask: `[SPAWN ERROR] ${err.message}`,
+          branch: worker.branch,
+          updatedAt: new Date().toISOString(),
+        });
+        logActivity({
+          category: "control-plane",
+          action: "worker_failed",
+          project,
+          agent: persona.preferredAgent || persona.cliRunner,
+          status: "failed",
+          summary: `${persona.name} (${persona.cliRunner}) spawn error: ${err.message}`,
+        });
+      });
+
+      workers.push(worker);
+      launched.push({
+        id: workerId,
+        pid: worker.pid,
+        personaName: persona.name,
+        cliRunner: persona.cliRunner,
+        portBase: portBlock.base,
+        portRange: portBlock.range,
+        worktreePath: worker.worktreePath,
+        branch: worker.branch,
+        fsWarning,
+      });
+    } catch (err) {
+      releasePortBlock(workerId);
+      const errMsg = err?.message || String(err);
+      fs.writeFileSync(
+        logFile,
+        `=== ${workerId} | ${persona.name} (${persona.cliRunner}): SPAWN FAILED ===\nProject: ${project}\nError: ${errMsg}\n`,
+        "utf8"
+      );
+      ACTIVE_WORKERS.set(workerId, {
+        id: workerId,
+        pid: 0,
+        personaId: persona.id,
+        personaName: persona.name,
+        cliRunner: persona.cliRunner,
+        project,
+        goal: goal.slice(0, 140),
+        worktreePath: wtInfo ? wtInfo.worktreePath : null,
+        branch: wtInfo ? wtInfo.branch : "failed",
+        portBase: portBlock.base,
+        portRange: portBlock.range,
+        fsWarning,
+        status: "failed",
+        startedAt: new Date().toISOString(),
+        startedMs: Date.now(),
+        lastOutputAt: Date.now(),
+        lastSnippet: errMsg.slice(0, 120),
+        recentLines: [],
+        errorCounts: new Map(),
+        blockerReason: errMsg,
+        stallNotified: false,
+        exitCode: -1,
+        logFile,
+        proc: null,
+      });
+      logActivity({
+        category: "control-plane",
+        action: "worker_failed",
+        project,
+        agent: persona.preferredAgent || persona.cliRunner,
+        status: "failed",
+        summary: `Failed to spawn ${persona.name} (${persona.cliRunner}): ${errMsg}`,
+      });
+      errors.push({ personaId: persona.id, personaName: persona.name, cliRunner: persona.cliRunner, error: errMsg });
+    }
+  }
+
+  logTelemetry("mission_launched", { project, personas: personaIds, count: launched.length, errorsCount: errors.length });
+  return {
+    status: launched.length > 0 ? 200 : 500,
+    body: {
+      ok: launched.length > 0,
+      launched,
+      errors,
+      error: launched.length === 0 ? (errors.map((e) => `${e.personaName || e.personaId}: ${e.error}`).join("; ") || "Failed to launch any worker") : undefined,
+    },
+    launched: workers,
+  };
+}
+
+
+const RUN_TIMERS = new Map(); // run_id -> relaunch timeout handle
+const SSE_CLIENTS = new Set();
+let sseTimer = null;
+let sseLast = "";
+let sseLastBeat = 0;
+
+const getRun = (runId) => loadRuns({ limit: Infinity }).find((r) => r.run_id === runId) || null;
+
+const readPersonas = () => readJson(path.join(OPS_DIR, "PERSONAS.json"), { personas: [] }).personas || [];
+// ponytail: heal/fallback relaunches always get a writable persona; an explicitly read-only goal loses that on rollover.
+function personaForAgent(agentId) {
+  return pickPersona(agentId, { personas: readPersonas() }).personaId;
+}
+
+function safeTransition(runId, to, meta, opts) {
+  try { return transition(runId, to, meta, opts); } catch { return null; }
+}
+
+function failRun(runId, reason, err, opts = {}) {
+  return safeTransition(runId, "NEEDS_INTERVENTION", { reason, detail: redact(String(err?.message || err || reason)).slice(0, 160) }, opts);
+}
+
+function assertCan(run, to) {
+  if (!(TRANSITIONS[run.stage] || []).includes(to)) throw new Error(`illegal transition ${run.stage}→${to}`);
+}
+
+function killRunWorkers(runId) {
+  for (const w of ACTIVE_WORKERS.values()) {
+    if (w.runId !== runId) continue;
+    w.runClosed = true;
+    if (w.status === "running" || w.status === "stalled") {
+      killProcessTree(w.proc);
+      releasePortBlock(w.id);
+      w.status = "stopped";
+      w.blockerReason = null;
+    }
+  }
+}
+
+function runsSnapshot() {
+  const latest = new Map(); // ponytail: newest worker per run, exposed as workerId for the "View log" link
+  for (const w of ACTIVE_WORKERS.values()) {
+    if (w.runId && (!latest.has(w.runId) || w.startedMs >= latest.get(w.runId).startedMs)) latest.set(w.runId, w);
+  }
+  // hasDetail tells the UI this server serves /api/runs/:id/detail (older servers lack it, so the UI never probes them).
+  const stats = stageEtaStats(loadRuns({ limit: Infinity })); // once per snapshot
+  return loadRuns({ limit: 30 }).map((r) => {
+    const o = { ...r, workerId: latest.get(r.run_id)?.id || r.workerId || null, hasDetail: true };
+    if (!TERMINAL_STAGES.has(r.stage) && r.stage !== "QUEUED") o.eta = stats[`${r.agent}|${r.stage}`] || { n: 0 };
+    return o;
+  });
+}
+
+const TERMINAL_STAGES = new Set(["DONE", "ABORTED"]);
+function runDetail(runId) {
+  const run = getRun(runId);
+  if (!run) return null;
+  const stageDurationsMs = {};
+  const h = run.history || [];
+  for (let i = 0; i < h.length; i++) {
+    const end = h[i + 1] ? Date.parse(h[i + 1].ts) : TERMINAL_STAGES.has(h[i].stage) ? Date.parse(h[i].ts) : Date.now();
+    stageDurationsMs[h[i].stage] = (stageDurationsMs[h[i].stage] || 0) + Math.max(0, end - Date.parse(h[i].ts));
+  }
+  const live = [...ACTIVE_WORKERS.values()].filter((w) => w.runId === runId).sort((a, b) => b.startedMs - a.startedMs)[0];
+  const wid = String(live?.id || run.workerId || "").replace(/[^A-Za-z0-9_-]/g, "");
+  let text = wid ? fileTail(path.join(MISSION_LOGS_DIR, `${wid}.log`), 16 * 1024) : "";
+  let source = text ? "worker_log" : "";
+  if (!text) {
+    text = fileTail(path.join(runDir(BRAIN_ROOT, runId), "RESULT.md"), 16 * 1024);
+    source = text ? "result_md" : "none";
+  }
+  let tailLines = humanizeTail(text, 8);
+  if (!tailLines.length && source === "worker_log") {
+    const rm = fileTail(path.join(runDir(BRAIN_ROOT, runId), "RESULT.md"), 16 * 1024);
+    tailLines = rm.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 8).map((l) => redact(l).slice(0, 200));
+    if (tailLines.length) source = "result_md";
+  } else if (!tailLines.length && source === "result_md") {
+    tailLines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 8).map((l) => redact(l).slice(0, 200));
+  }
+  return { ok: true, runId, stage: run.stage, stageDurationsMs, routeReason: run.routeReason || null, worktreePath: run.worktreePath || live?.worktreePath || null, tailSource: source, tailLines };
+}
+
+function fileTail(file, n) {
+  try {
+    const fd = fs.openSync(file, "r");
+    try {
+      const size = fs.fstatSync(fd).size;
+      const len = Math.min(size, n);
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      return buf.toString("utf8");
+    } finally { fs.closeSync(fd); }
+  } catch { return ""; }
+}
+
+async function launchRunWorker(run, personaId, { file = "BRIEF.md" } = {}) {
+  let r;
+  try {
+    const promptText = workerPrompt(path.join(runDir(BRAIN_ROOT, run.run_id), file));
+    r = await launchMission(
+      // ponytail: runs always use an isolated worktree so EXECUTE can edit; non-git projects fail cleanly to NEEDS_INTERVENTION.
+      { project: run.project, projectPath: run.projectPath, goal: String(run.goal || "").slice(0, 160), personaIds: [personaId], useWorktree: true, cliOverride: cliFor(run.agent, personaId, readPersonas()) },
+      { runId: run.run_id, attempt: run.attempt, promptText }
+    );
+  } catch (e) {
+    failRun(run.run_id, "launch_failed", e, { expectFrom: "EXECUTE", attempt: run.attempt });
+    return false;
+  }
+  if (r.status < 200 || r.status >= 300) {
+    failRun(run.run_id, "launch_failed", r.body?.error || `launch status ${r.status}`, { expectFrom: "EXECUTE", attempt: run.attempt });
+    return false;
+  }
+  const w = r.body?.launched?.[0];
+  if (w) try { annotateRun(run.run_id, { worktreePath: w.worktreePath, workerId: w.id }); } catch {}
+  return true;
+}
+
+async function startRun(runId) {
+  try {
+    const plan = planRun(runId);
+    if (!plan.ready) return;
+    const fleet = readJson(path.join(OPS_DIR, "FLEET-STATUS.json"), { agents: [] });
+    let agent = plan.route.selectedAgent;
+    let personaId = plan.personaId;
+    const quotaState = (fleet.agents || []).find((a) => a.id === agent)?.quotaState || "green";
+    const q = decide(plan.run, { kind: "quota", quotaState });
+    if (q.tier === 2) { safeTransition(runId, "NEEDS_INTERVENTION", { reason: q.reason, detail: q.sentence }, { expectFrom: "REVIEW" }); return; }
+    if (q.tier === 1 && q.action === "rollover") {
+      logHealEvent({ run: plan.run, action: "rollover", status: "ok", detail: `${agent}->${q.toAgent} at start` });
+      agent = q.toAgent;
+      personaId = personaForAgent(agent);
+    }
+    const t = transition(runId, "EXECUTE", { agent, personaId, attempt: 1 }, { expectFrom: "REVIEW" });
+    if (t) await launchRunWorker(t, personaId);
+  } catch (e) {
+    failRun(runId, "launch_failed", e);
+  }
+}
+
+function relaunchLater(runId, delayMs, { personaId, agent, file } = {}) {
+  clearTimeout(RUN_TIMERS.get(runId));
+  const h = setTimeout(async () => {
+    RUN_TIMERS.delete(runId);
+    try {
+      const cur = getRun(runId);
+      if (!cur) return;
+      const t = transition(runId, "EXECUTE", { attempt: cur.attempt + 1, agent: agent || cur.agent, personaId: personaId || cur.personaId }, { expectFrom: "HEALING" });
+      if (t) await launchRunWorker(t, t.personaId, { file });
+    } catch (e) {
+      failRun(runId, "launch_failed", e);
+    }
+  }, Math.max(0, delayMs));
+  h.unref?.();
+  RUN_TIMERS.set(runId, h);
+}
+
+// Runs the project's ops/verify.mjs under a per-project single-flight lock. No gate file = pass.
+async function runVerifyGate(run) {
+  // Verify the code under test: the run's worktree when it exists, else the project tree.
+  const cwd = run.worktreePath && fs.existsSync(run.worktreePath) ? run.worktreePath : run.projectPath;
+  const script = cwd ? path.join(cwd, "ops", "verify.mjs") : "";
+  if (!script || !fs.existsSync(script)) return { pass: true, detail: "no_verify_gate" };
+  const env = { ...process.env };
+  if (!fs.existsSync(path.join(cwd, "node_modules"))) {
+    const projModules = run.projectPath ? path.join(run.projectPath, "node_modules") : "";
+    if (!projModules || !fs.existsSync(projModules)) return { pass: false, envFail: true, detail: "verify_env: node_modules missing in worktree and project" };
+    env.NODE_PATH = projModules;
+    const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path") || "PATH";
+    env[pathKey] = `${path.join(projModules, ".bin")}${path.delimiter}${env[pathKey] || ""}`;
+  }
+  const lock = path.join(BRAIN_ROOT, "_scratch", "runs", ".locks", `${crypto.createHash("sha1").update(cwd).digest("hex").slice(0, 12)}.lock`);
+  try {
+    return await singleFlight(lock, () => new Promise((resolve) => {
+      execFile(process.execPath, ["ops/verify.mjs"], { cwd, env, timeout: 10 * 60 * 1000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, so, se) => {
+        resolve({ pass: !err, detail: redact(`${so || ""}\n${se || ""}`).slice(-4000) });
+      });
+    }), { ttlMs: 11 * 60 * 1000, waitMs: 2 * 60 * 1000 });
+  } catch (e) {
+    return { pass: false, detail: `verify_gate_error: ${e?.message || e}`.slice(0, 200) };
+  }
+}
+
+function onRunDone(runId) {
+  const run = getRun(runId);
+  if (!run) return;
+  if (run.heal_count > 0) logHealEvent({ run, action: "heal_saved", status: "ok" });
+  if (!run.autoRunAll) return;
+  const root = run.parent_id || run.run_id;
+  const next = loadRuns({ limit: Infinity })
+    .filter((r) => r.stage === "QUEUED" && (r.parent_id === root || r.run_id === root) && r.run_id !== run.run_id)
+    .sort((a, b) => a.task_index - b.task_index)[0];
+  if (next && safeTransition(next.run_id, "INTAKE", {}, { expectFrom: "QUEUED" })) startRun(next.run_id).catch(() => {});
+}
+
+async function healOrEscalate(run, d, { fromStage, tail }) {
+  // d is a decide() result for a failed exit/verify. fromStage is the run's current stage (EXECUTE or VERIFY).
+  const guard = fromStage === "EXECUTE" ? { expectFrom: "EXECUTE", attempt: run.attempt } : { expectFrom: "VERIFY", attempt: run.attempt };
+  if (d.tier === 1 && d.action === "retry") {
+    const h = transition(run.run_id, "HEALING", { heal_count: run.heal_count + 1, heal_action: "retry" }, guard);
+    if (!h) return;
+    logHealEvent({ run: h, action: "retry", status: "scheduled", detail: `delay ${d.delayMs}ms` });
+    relaunchLater(run.run_id, d.delayMs ?? 2000);
+    return;
+  }
+  if (d.tier === 1 && d.action === "rollover") {
+    writeRolloverHandoff(run, { reason: tail || "rollover" });
+    const personaId = personaForAgent(d.toAgent);
+    const h = transition(run.run_id, "HEALING", { heal_count: run.heal_count + 1, heal_action: "rollover", agent: d.toAgent, personaId }, guard);
+    if (!h) return;
+    logHealEvent({ run: h, action: "rollover", status: "scheduled", detail: `to ${d.toAgent}` });
+    relaunchLater(run.run_id, 0, { personaId, agent: d.toAgent, file: "HANDOFF.md" });
+    return;
+  }
+  transition(run.run_id, "NEEDS_INTERVENTION", { reason: d.reason || "failed", detail: d.sentence || "The worker failed." }, guard);
+}
+
+async function onRunWorkerClose(worker, code) {
+  if (worker.runClosed) return;
+  worker.runClosed = true;
+  const run = getRun(worker.runId);
+  if (!run || run.stage !== "EXECUTE" || run.attempt !== worker.attempt) return;
+  // ponytail: recentLines are lowercased/digit-normalised, so use the on-disk log tail for the decide() signal.
+  const logTail = fileTail(worker.logFile, 4000);
+  const d = decide(run, { kind: "exit", code, logTail });
+  try {
+    if (!(d.tier === 0 && d.action === "verify")) { await healOrEscalate(run, d, { fromStage: "EXECUTE", tail: logTail.slice(-200) }); return; }
+    const v = transition(run.run_id, "VERIFY", {}, { expectFrom: "EXECUTE", attempt: run.attempt });
+    if (!v) return;
+    const gate = await runVerifyGate(v);
+    if (gate.pass) {
+      if (gate.detail === "no_verify_gate") {
+        const resPath = path.join(runDir(BRAIN_ROOT, run.run_id), "RESULT.md");
+        const hasResult = fs.existsSync(resPath) && fs.statSync(resPath).size > 0;
+        if (!hasResult) {
+          transition(run.run_id, "NEEDS_INTERVENTION", { reason: "empty_result", detail: "Worker exited 0 without writing RESULT.md (check quota or logs)." }, { expectFrom: "VERIFY", attempt: v.attempt });
+          return;
+        }
+      }
+      if (safeTransition(run.run_id, "DONE", { detail: gate.detail === "no_verify_gate" ? "no_verify_gate" : "verified" }, { expectFrom: "VERIFY", attempt: v.attempt })) onRunDone(run.run_id);
+      return;
+    }
+    if (gate.envFail) {
+      // Environment problem, not the worker's fault: no heal, straight to the owner.
+      transition(run.run_id, "NEEDS_INTERVENTION", { reason: "verify_env", detail: gate.detail }, { expectFrom: "VERIFY", attempt: v.attempt });
+      return;
+    }
+    const d2 = decide(v, { kind: "exit", code: 1, logTail: gate.detail });
+    // VERIFY->HEALING bumps rework_count; the heal path then relaunches or escalates from HEALING.
+    const h = transition(run.run_id, "HEALING", { heal_count: v.heal_count + (d2.tier === 1 ? 1 : 0), heal_action: d2.tier === 1 ? d2.action : null }, { expectFrom: "VERIFY", attempt: v.attempt });
+    if (!h) return;
+    if (d2.tier === 1 && d2.action === "retry") {
+      logHealEvent({ run: h, action: "retry", status: "scheduled", detail: "verify failed" });
+      relaunchLater(run.run_id, d2.delayMs ?? 2000);
+    } else if (d2.tier === 1 && d2.action === "rollover") {
+      writeRolloverHandoff(h, { reason: "verify failed" });
+      const personaId = personaForAgent(d2.toAgent);
+      relaunchLater(run.run_id, 0, { personaId, agent: d2.toAgent, file: "HANDOFF.md" });
+    } else {
+      transition(run.run_id, "NEEDS_INTERVENTION", { reason: d2.reason || "failed", detail: `verify_failed @VERIFY: ${summarizeFailure(gate.detail)}` }, { expectFrom: "HEALING" });
+    }
+  } catch (e) {
+    failRun(run.run_id, "failed", e);
+  }
+}
+
+// Called from tripCircuitBreaker / stall watchdog for mission-run workers.
+function runIntervene(worker, reason) {
+  if (!worker?.runId) return;
+  worker.runClosed = true; // the kill/stall means the close handler must not also act
+  const run = getRun(worker.runId);
+  if (!run) return;
+  const d = decide(run, { kind: reason === "stall" ? "stall" : "breaker", reason });
+  safeTransition(worker.runId, "NEEDS_INTERVENTION", { reason, detail: d.sentence }, { expectFrom: "EXECUTE", attempt: worker.attempt });
+}
+
+function allowedProjectPaths() {
+  const norm = (p) => path.resolve(String(p)).toLowerCase();
+  const fleet = readJson(path.join(OPS_DIR, "FLEET-STATUS.json"), { agents: [] });
+  const live = computeLiveTelemetry(fleet);
+  const map = new Map([[norm(BRAIN_ROOT), "Personal Venture OS"]]);
+  for (const pr of live.projects || []) if (pr.path) map.set(norm(pr.path), pr.project);
+  return { norm, map };
+}
+
+async function handleRunAction(body) {
+  const runId = String(body.runId || "");
+  const action = String(body.action || "");
+  if (!RUN_ID_RE.test(runId)) return { status: 400, body: { error: "invalid runId" } };
+  const run = getRun(runId);
+  if (!run) return { status: 404, body: { error: "unknown run" } };
+  const fleet = readJson(path.join(OPS_DIR, "FLEET-STATUS.json"), { agents: [] });
+  const resume = async ({ agent, personaId, file }) => {
+    assertCan(run, "EXECUTE");
+    if (!personaId || !fs.existsSync(path.join(runDir(BRAIN_ROOT, runId), "BRIEF.md"))) {
+      return { status: 409, body: { error: "run has no plan yet; abort it and submit again" } };
+    }
+    clearTimeout(RUN_TIMERS.get(runId)); RUN_TIMERS.delete(runId);
+    killRunWorkers(runId);
+    const t = transition(runId, "EXECUTE", { agent, personaId, attempt: run.attempt + 1 }, { expectFrom: run.stage });
+    if (!t) return { status: 409, body: { error: "run changed state; retry" } };
+    await launchRunWorker(t, personaId, { file });
+    return null;
+  };
+  let out = null;
+  switch (action) {
+    case "approve":
+      out = await resume({ agent: run.agent, personaId: run.personaId });
+      break;
+    case "inject": {
+      const text = String(body.guidance || "").trim().slice(0, 2000);
+      if (!text) return { status: 400, body: { error: "guidance required" } };
+      assertCan(run, "EXECUTE");
+      appendGuidance(runId, text);
+      out = await resume({ agent: run.agent, personaId: run.personaId });
+      break;
+    }
+    case "retry_fallback": {
+      assertCan(run, "EXECUTE");
+      const agent = nextHealthyAgent(run.agent, fleet);
+      if (!agent) return { status: 409, body: { error: "no healthy fallback agent available" } };
+      writeRolloverHandoff(run, { reason: "retry_fallback by owner" });
+      out = await resume({ agent, personaId: personaForAgent(agent), file: "HANDOFF.md" });
+      break;
+    }
+    case "pause":
+      assertCan(run, "NEEDS_INTERVENTION");
+      killRunWorkers(runId);
+      clearTimeout(RUN_TIMERS.get(runId)); RUN_TIMERS.delete(runId);
+      transition(runId, "NEEDS_INTERVENTION", { reason: "paused_by_owner", detail: "Paused by the owner." }, { expectFrom: run.stage });
+      break;
+    case "abort":
+      assertCan(run, "ABORTED");
+      clearTimeout(RUN_TIMERS.get(runId)); RUN_TIMERS.delete(runId);
+      killRunWorkers(runId);
+      transition(runId, "ABORTED", { detail: "Aborted by the owner." }, { expectFrom: run.stage });
+      break;
+    case "start":
+      assertCan(run, "INTAKE");
+      if (!transition(runId, "INTAKE", {}, { expectFrom: "QUEUED" })) return { status: 409, body: { error: "run changed state; retry" } };
+      await startRun(runId);
+      break;
+    default:
+      return { status: 400, body: { error: "unknown action" } };
+  }
+  if (out) return out;
+  return { status: 200, body: { ok: true, run: runsSnapshot().find((r) => r.run_id === runId) || null } };
+}
+
+function sseBroadcast() {
+  const json = JSON.stringify({ runs: runsSnapshot() });
+  const now = Date.now();
+  const beat = now - sseLastBeat >= 25_000;
+  if (beat) sseLastBeat = now;
+  for (const c of SSE_CLIENTS) {
+    try {
+      if (json !== sseLast) c.write(`event: runs\ndata: ${json}\n\n`);
+      else if (beat) c.write(": hb\n\n");
+    } catch {}
+  }
+  sseLast = json;
+}
+
+function sseAdd(res) {
+  SSE_CLIENTS.add(res);
+  const drop = () => {
+    SSE_CLIENTS.delete(res);
+    if (!SSE_CLIENTS.size) stopSse();
+  };
+  res.on("close", drop);
+  res.on("error", drop);
+  sseLast = JSON.stringify({ runs: runsSnapshot() });
+  res.write(`event: runs\ndata: ${sseLast}\n\n`);
+  if (!sseTimer) {
+    sseLastBeat = Date.now();
+    sseTimer = setInterval(sseBroadcast, 2000);
+    sseTimer.unref?.();
+  }
+}
+
+function stopSse() {
+  if (sseTimer) clearInterval(sseTimer);
+  sseTimer = null;
 }
 
 function sendJson(res, status, obj, req = null) {
@@ -2120,8 +3281,23 @@ const AUTH_FAILS = new Map(); // ip -> { count, lockedUntil }
 const AUTH_MAX_FAILS = 5;
 const AUTH_LOCKOUT_MS = 15 * 60 * 1000;
 
+function getClientIp(req) {
+  const remote = String(req.socket?.remoteAddress || "unknown").replace(/^::ffff:/, "");
+  const cfIp = String(req.headers?.["cf-connecting-ip"] || "").trim();
+  if (cfIp && (remote === "127.0.0.1" || remote === "::1")) {
+    return `cf:${cfIp}`;
+  }
+  return remote;
+}
+
+function isDirectLoopback(req) {
+  if (req.headers?.["cf-connecting-ip"]) return false;
+  const remote = String(req.socket?.remoteAddress || "").replace(/^::ffff:/, "");
+  return remote === "127.0.0.1" || remote === "::1";
+}
+
 function checkAuthLockout(req) {
-  const ip = String(req.socket?.remoteAddress || "unknown");
+  const ip = getClientIp(req);
   const rec = AUTH_FAILS.get(ip);
   if (rec && rec.lockedUntil > Date.now()) {
     return { locked: true, retryAfterSec: Math.ceil((rec.lockedUntil - Date.now()) / 1000) };
@@ -2130,7 +3306,7 @@ function checkAuthLockout(req) {
 }
 
 function recordAuthFailure(req) {
-  const ip = String(req.socket?.remoteAddress || "unknown");
+  const ip = getClientIp(req);
   const now = Date.now();
   const rec = AUTH_FAILS.get(ip) || { count: 0, lockedUntil: 0 };
   if (rec.lockedUntil && rec.lockedUntil <= now) rec.count = 0;
@@ -2143,7 +3319,7 @@ function recordAuthFailure(req) {
 }
 
 function clearAuthFailure(req) {
-  const ip = String(req.socket?.remoteAddress || "unknown");
+  const ip = getClientIp(req);
   AUTH_FAILS.delete(ip);
 }
 
@@ -2371,11 +3547,156 @@ function cpSetAgentQuota(args = {}) {
   return { ok: true, agent };
 }
 
+let _lanIpCache = { ts: 0, ip: null };
+function detectLanIpv4Cached() {
+  const now = Date.now();
+  if (_lanIpCache.ts && now - _lanIpCache.ts < 30_000) return _lanIpCache.ip;
+  const found = detectLanIpv4();
+  _lanIpCache = { ts: now, ip: found };
+  return found;
+}
+
+function buildLiveSuperViewTree(depth = 3) {
+  const fleet = readJson(path.join(OPS_DIR, "FLEET-STATUS.json"), { agents: [] });
+  const portfolio = readJson(path.join(OPS_DIR, "PORTFOLIO.json"), { cards: [] });
+  const liveSessions = readJson(path.join(OPS_DIR, "LIVE-SESSIONS.json"), { sessions: [] });
+  const remoteCfg = readJson(path.join(OPS_DIR, "REMOTE-INSTANCES.json"), { instances: [] });
+  const workers = [...ACTIVE_WORKERS.values()].map((w) => ({
+    id: w.id,
+    agentId: w.cliRunner || w.personaId,
+    project: w.project,
+    status: w.status,
+  }));
+  return buildFleetTree({
+    fleet,
+    portfolio,
+    activeSessions: liveSessions.sessions || [],
+    activeWorkers: workers,
+    remoteInstances: remoteCfg.instances || [],
+    hostMeta: {
+      tailscaleIp: detectTailscaleIp(),
+      lanIp: detectLanIpv4Cached(),
+      tunnelUrl: PUBLIC_URL || process.env.MIZAN_TUNNEL_URL || "",
+      branch: process.env.MIZAN_GIT_BRANCH || DETECTED_BRANCH,
+    },
+    depth,
+  });
+}
+
+function getCfWorkersAiConfig() {
+  return {
+    enabled: process.env.MIZAN_CF_AI_ENABLED === "1",
+    accountId: process.env.CLOUDFLARE_ACCOUNT_ID || "",
+    apiToken: process.env.CLOUDFLARE_AI_TOKEN || "",
+    model: process.env.MIZAN_CF_AI_MODEL || "@cf/meta/llama-3.2-1b-instruct",
+  };
+}
+
+function cpMizanTakeover(args = {}) {
+  const tree = buildLiveSuperViewTree(2);
+  const fleet = readJson(path.join(OPS_DIR, "FLEET-STATUS.json"), { agents: [] });
+  const decisions = cpListDecisions({ status: "pending", limit: 10 });
+  const dirData = readJson(path.join(OPS_DIR, "DIRECTIVES.json"), { activeBroadcast: null });
+  return buildMizanTakeoverPayload({
+    tree,
+    fleet,
+    decisions,
+    activeBroadcast: dirData.activeBroadcast || null,
+    mode: args.mode || "mobile_compact",
+    lang: args.lang === "en" ? "en" : "ar",
+  });
+}
+
+function cpMizanEscalateAi(args = {}) {
+  const prompt = String(args.prompt || "").trim();
+  if (!prompt) throw new Error("prompt is required for mizan_escalate_ai");
+  const fleet = readJson(path.join(OPS_DIR, "FLEET-STATUS.json"), { agents: [] });
+  const fallback = pickRecommendedFleetFallback(fleet);
+  const targetId = String(args.agentId || fallback.recommended?.id || "codex").trim();
+  const project = String(args.project || "ALL").trim();
+  const res = cpSendDirective({
+    actionType: "REDIRECT",
+    targetId,
+    project,
+    message: `[ESCALATED FROM EDGE/MOBILE · 0-CF-BYTES] ${prompt}`,
+  });
+  return { ok: true, escalatedTo: targetId, cloudflareCalled: false, fallbackOptions: fallback.options, directive: res.entry };
+}
+
+const REMOTE_MCP_PROMPTS = [
+  {
+    name: "mizan_takeover",
+    description: "Activate Mizan Persona Takeover mode on mobile or remote AI clients so you speak directly with Mizan without opening the dashboard.",
+    arguments: [
+      { name: "lang", description: "Language: ar (Egyptian Arabic default) or en", required: false },
+    ],
+  },
+];
+
 const REMOTE_MCP_TOOLS = [
   {
     name: "brain_fleet_status",
     description: "Read Brain v2 5-agent fleet quotas, active broadcast, pending decisions, unread directives, active sessions, and board phase progress (read-only).",
     inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "mizan_takeover",
+    description: "Take over the current mobile/chat AI session with Mizan's concise persona contract + live fleet snapshot so the user talks directly to Mizan via MCP without opening a dashboard.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        lang: { type: "string", enum: ["ar", "en"], description: "Persona language (default: ar)" },
+        mode: { type: "string", enum: ["mobile_compact", "full"], description: "Snapshot density (default: mobile_compact)" },
+      },
+    },
+  },
+  {
+    name: "mizan_fleet_tree",
+    description: "Return the minimal Super-View hierarchical tree (Root -> Instances -> Projects -> Agents) with quota health and progressive depth.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        depth: { type: "integer", description: "Tree depth: 1 (instances), 2 (projects), 3 (agents, default)" },
+      },
+    },
+  },
+  {
+    name: "mizan_command_agent",
+    description: "Route a command to a single agent or group of agents with automatic Zero-PII sensitivity check and quota-aware routing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        targetId: { type: "string", description: "Target agent ID (e.g. codex, opencode, antigravity)" },
+        message: { type: "string", description: "Command or note to deliver" },
+        project: { type: "string", description: "Optional project name (default: ALL)" },
+      },
+      required: ["targetId", "message"],
+    },
+  },
+  {
+    name: "mizan_broadcast",
+    description: "Broadcast a fleet-wide instruction to all healthy active agents (respecting conserved quotas).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        message: { type: "string", description: "Broadcast message" },
+        priority: { type: "string", enum: ["normal", "urgent"], description: "Broadcast priority (default: normal)" },
+      },
+      required: ["message"],
+    },
+  },
+  {
+    name: "mizan_escalate_ai",
+    description: "Escalate a sensitive, code-heavy, or deep prompt directly to a trusted Fleet AI (Codex/Antigravity/Ollama) with 0 bytes sent to Cloudflare Workers AI.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "Full technical prompt for the trusted fleet AI" },
+        agentId: { type: "string", description: "Optional explicit fleet AI (auto-picks healthiest green agent if omitted)" },
+        project: { type: "string", description: "Optional project scope" },
+      },
+      required: ["prompt"],
+    },
   },
   {
     name: "brain_list_decisions",
@@ -2441,15 +3762,43 @@ function handleMcpRpc(msg) {
   if (method === "notifications/initialized" || method.startsWith("notifications/")) {
     return null;
   }
+  if (method === "server/discover") {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: "2026-07-28",
+        stateless: true,
+        serverInfo: MCP_SERVER_INFO,
+        capabilities: {
+          tools: { listChanged: false },
+          prompts: { listChanged: false },
+          resources: { listChanged: false },
+          tasks: { list: true, get: true },
+          apps: { ui: true },
+        },
+        extensions: ["tasks", "apps"],
+        _meta: { ttlMs: 60000, cacheScope: "workspace" },
+      },
+    };
+  }
   if (method === "initialize") {
     const requested = params?.protocolVersion;
-    const protocolVersion = MCP_SUPPORTED_VERSIONS.has(requested) ? requested : "2025-03-26";
+    const protocolVersion = requested === "2026-07-28"
+      ? "2026-07-28"
+      : MCP_SUPPORTED_VERSIONS.has(requested) ? requested : "2025-03-26";
     return {
       jsonrpc: "2.0",
       id,
       result: {
         protocolVersion,
-        capabilities: { tools: { listChanged: false } },
+        capabilities: {
+          tools: { listChanged: false },
+          prompts: { listChanged: false },
+          resources: { listChanged: false },
+          tasks: { list: true, get: true },
+          apps: { ui: true },
+        },
         serverInfo: MCP_SERVER_INFO,
       },
     };
@@ -2458,13 +3807,116 @@ function handleMcpRpc(msg) {
     return { jsonrpc: "2.0", id, result: {} };
   }
   if (method === "tools/list") {
-    return { jsonrpc: "2.0", id, result: { tools: REMOTE_MCP_TOOLS } };
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        tools: REMOTE_MCP_TOOLS,
+        _meta: { ttlMs: 60000, cacheScope: "workspace" },
+      },
+    };
   }
   if (method === "resources/list") {
-    return { jsonrpc: "2.0", id, result: { resources: [] } };
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        resources: [
+          {
+            uri: "ui://mizan/control-plane",
+            name: "Mizan Control Plane & Agent Picker",
+            description: "Interactive MCP 2.0 App showing live 5-agent quotas, pending decisions, and registered agent packs.",
+            mimeType: "text/html+mcp",
+          },
+        ],
+        _meta: { ttlMs: 60000, cacheScope: "workspace" },
+      },
+    };
+  }
+  if (method === "resources/read") {
+    const uri = String(params?.uri || "");
+    if (uri === "ui://mizan/control-plane") {
+      const fleet = cpGetFleetStatus();
+      const decisions = cpListDecisions({ status: "pending" });
+      const html = [
+        "<!doctype html><html><head><meta charset='utf-8'><style>",
+        "body{font-family:system-ui,sans-serif;background:#0f1115;color:#e6edf3;padding:14px;margin:0;font-size:13px}",
+        ".card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:10px 12px;margin-bottom:10px}",
+        ".badge{display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;margin:2px;background:#21262d}",
+        "</style></head><body>",
+        "<div class='card'><strong>Mizan Control Plane (MCP 2.0 App)</strong><div>",
+        ...(fleet.agents || []).map((a) => `<span class='badge'>${a.id}: ${a.quotaState || "green"}</span>`),
+        "</div></div>",
+        `<div class='card'><strong>Pending Decisions (${(decisions.items || []).length})</strong><ul>`,
+        ...(decisions.items || []).slice(0, 5).map((d) => `<li>${d.project || ""}: ${d.title || d.id}</li>`),
+        "</ul></div></body></html>",
+      ].join("");
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          contents: [{ uri, mimeType: "text/html+mcp", text: html }],
+        },
+      };
+    }
+    return { jsonrpc: "2.0", id, error: { code: -32002, message: `Resource not found: ${uri}` } };
+  }
+  if (method === "tasks/list") {
+    const tasks = [...ACTIVE_WORKERS.values()].map((w) => ({
+      taskId: w.id,
+      status: w.status || "running",
+      project: w.project,
+      role: w.personaName,
+      branch: w.branch || "local",
+      blockerReason: w.blockerReason || null,
+      updatedAt: w.lastOutputAt || w.startedAt,
+    }));
+    return { jsonrpc: "2.0", id, result: { tasks, _meta: { ttlMs: 5000, cacheScope: "session" } } };
+  }
+  if (method === "tasks/get") {
+    const taskId = String(params?.taskId || "");
+    const w = ACTIVE_WORKERS.get(taskId);
+    if (!w) return { jsonrpc: "2.0", id, error: { code: -32002, message: `Task not found: ${taskId}` } };
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        taskId: w.id,
+        status: w.status || "running",
+        project: w.project,
+        role: w.personaName,
+        branch: w.branch || "local",
+        lastSnippet: w.lastSnippet || "",
+        blockerReason: w.blockerReason || null,
+        updatedAt: w.lastOutputAt || w.startedAt,
+      },
+    };
   }
   if (method === "prompts/list") {
-    return { jsonrpc: "2.0", id, result: { prompts: [] } };
+    return { jsonrpc: "2.0", id, result: { prompts: REMOTE_MCP_PROMPTS } };
+  }
+  if (method === "prompts/get") {
+    const pName = String(params?.name || "");
+    if (pName === "mizan_takeover") {
+      const payload = cpMizanTakeover({ lang: params?.arguments?.lang || "ar" });
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          description: "Mizan Persona Takeover for direct mobile/chat fleet control",
+          messages: [
+            {
+              role: "user",
+              content: {
+                type: "text",
+                text: `${payload.personaContract}\n\nLIVE SNAPSHOT:\n${JSON.stringify(payload.liveSnapshot, null, 2)}`,
+              },
+            },
+          ],
+        },
+      };
+    }
+    return { jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown prompt: ${pName}` } };
   }
   if (method === "tools/call") {
     const name = params?.name;
@@ -2472,6 +3924,15 @@ function handleMcpRpc(msg) {
     try {
       let data;
       if (name === "brain_fleet_status") data = cpGetFleetStatus();
+      else if (name === "mizan_takeover") data = cpMizanTakeover(args);
+      else if (name === "mizan_fleet_tree") data = buildLiveSuperViewTree(args.depth ?? 3);
+      else if (name === "mizan_command_agent") {
+        const sens = analyzePromptSensitivity(args.message);
+        const sent = cpSendDirective({ actionType: "NOTE", targetId: args.targetId, project: args.project || "ALL", message: args.message });
+        data = { ok: true, routedLocally: true, sensitivity: sens, directive: sent.entry };
+      }
+      else if (name === "mizan_broadcast") data = cpSendDirective({ actionType: "BROADCAST", targetId: "ALL", project: "ALL", priority: args.priority || "normal", message: args.message });
+      else if (name === "mizan_escalate_ai") data = cpMizanEscalateAi(args);
       else if (name === "brain_list_decisions") data = cpListDecisions(args);
       else if (name === "brain_resolve_decision") data = cpResolveDecision(args);
       else if (name === "brain_send_directive") data = cpSendDirective(args);
@@ -2605,8 +4066,9 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html" || url.pathname === "/portfolio")) {
-      const html = readText(path.join(__dirname, url.pathname === "/portfolio" ? "portfolio.html" : "index.html"));
+    if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html" || url.pathname === "/portfolio" || url.pathname === "/super")) {
+      const targetFile = url.pathname === "/portfolio" ? "portfolio.html" : url.pathname === "/super" ? "super.html" : "index.html";
+      const html = readText(path.join(__dirname, targetFile));
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
@@ -2637,19 +4099,115 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (url.pathname.startsWith("/api/")) {
+    if (req.method === "OPTIONS" && url.pathname.startsWith("/api/web-bridge/") && req.headers.origin && /^chrome-extension:\/\/[a-z]{32}$/i.test(req.headers.origin)) {
+      res.writeHead(204, {
+        "Access-Control-Allow-Origin": req.headers.origin,
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Authorization, Content-Type",
+      });
+      res.end();
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/manifest.json") {
+      const manifestPath = path.join(__dirname, "manifest.json");
+      if (!fs.existsSync(manifestPath)) {
+        sendJson(res, 404, { error: "manifest.json not found" });
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/manifest+json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      res.end(readText(manifestPath));
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/health") {
+      const boundPort = server.address()?.port || PORT;
+      sendJson(res, 200, {
+        ok: true,
+        service: "mizan-action-center",
+        pid: process.pid,
+        port: boundPort,
+        activeWorkers: ACTIVE_WORKERS.size,
+        uptimeSec: Math.round(process.uptime()),
+      });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/auth/pair") {
       const lock = checkAuthLockout(req);
       if (lock.locked) {
         res.writeHead(429, { "Content-Type": "application/json; charset=utf-8", "Retry-After": String(lock.retryAfterSec) });
         res.end(JSON.stringify({ error: `Too many failed auth attempts. Retry in ${lock.retryAfterSec}s.` }));
         return;
       }
-      if (!isAuthorized(req)) {
+      const flags = loadSecurityFlags(OPS_DIR);
+      if (flags.corrupt) {
+        sendJson(res, 503, { error: "Security flags file is corrupt; failing closed." });
+        return;
+      }
+      if (!flags.enableQrPair) {
+        sendJson(res, 403, { error: "QR pairing is disabled by security-flags.json" });
+        return;
+      }
+      const body = await parseBody(req);
+      const code = String(body.code || "").trim();
+      const totpInput = String(body.totp || "").trim();
+      const isLoopback = isDirectLoopback(req);
+      const totpSecret = loadTotpSecret(OPS_DIR);
+      const needTotp = isLoopback ? flags.requireTotpLocal : flags.requireTotpRemote;
+      if (needTotp) {
+        if (!totpSecret) {
+          sendJson(res, 503, { error: "Offline TOTP is enforced by policy but .totp-secret is missing (fail closed)." });
+          return;
+        }
+        if (!totpInput) {
+          sendJson(res, 401, { error: "6-digit Offline TOTP code required", totpRequired: true });
+          return;
+        }
+        if (!verifyTotp(totpSecret, totpInput)) {
+          recordAuthFailure(req);
+          sendJson(res, 401, { error: "Invalid 6-digit TOTP code", totpRequired: true });
+          return;
+        }
+      }
+      if (!PAIRING_STORE.consume(code)) {
         recordAuthFailure(req);
-        sendJson(res, 401, { error: "Unauthorized: valid Bearer token required (see ops/.ac-token)" });
+        sendJson(res, 401, { error: "Invalid or expired pairing code" });
         return;
       }
       clearAuthFailure(req);
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ ok: true, token: AC_TOKEN }));
+      return;
+    }
+
+    if (url.pathname.startsWith("/api/")) {
+      const cleanRemote = String(req.socket?.remoteAddress || "").replace(/^::ffff:/, "");
+      const isLocalOrTailscale = isDirectLoopback(req) || (!req.headers?.["cf-connecting-ip"] && isTailscaleIpv4(cleanRemote));
+      // Allow exact 192-bit timing-safe Bearer token from localhost/Tailscale to immediately clear stale poll lockouts (e.g. right after .ac-token rotation).
+      if (isLocalOrTailscale && isAuthorized(req)) {
+        clearAuthFailure(req);
+      } else {
+        const lock = checkAuthLockout(req);
+        if (lock.locked) {
+          res.writeHead(429, { "Content-Type": "application/json; charset=utf-8", "Retry-After": String(lock.retryAfterSec) });
+          res.end(JSON.stringify({ error: `Too many failed auth attempts. Retry in ${lock.retryAfterSec}s.` }));
+          return;
+        }
+        if (!isAuthorized(req)) {
+          recordAuthFailure(req);
+          sendJson(res, 401, { error: "Unauthorized: valid Bearer token required (see ops/.ac-token)" });
+          return;
+        }
+        clearAuthFailure(req);
+      }
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        invalidateStateCache();
+      }
     }
 
     if (req.method === "POST" && url.pathname === "/api/security/webhook") {
@@ -2670,13 +4228,202 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "GET" && url.pathname === "/api/security/flags") {
+      const isDemo = url.searchParams.get("demo") === "1";
+      sendJson(res, 200, {
+        ok: true,
+        flags: loadSecurityFlags(OPS_DIR),
+        totpConfigured: Boolean(loadTotpSecret(OPS_DIR)),
+        tailscaleIp: isDemo ? null : detectTailscaleIp(),
+        publicUrl: isDemo ? null : (PUBLIC_URL || null),
+      });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/ui/features") {
+      const cfg = loadUiFeatures();
+      sendJson(res, 200, { ok: true, branch: DETECTED_BRANCH, hasSuperView: HAS_SUPER_VIEW, ...cfg });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/ui/features") {
+      const body = await parseBody(req);
+      const id = String(body.id || "").trim();
+      const ch = String(body.channel || "").trim();
+      if (!id || (ch !== "rnd" && ch !== "public")) {
+        sendJson(res, 400, { error: "Provide valid feature id and channel ('rnd' or 'public')." });
+        return;
+      }
+      const cfg = loadUiFeatures();
+      const item = (cfg.features || []).find((f) => f.id === id);
+      if (!item) {
+        sendJson(res, 404, { error: `Unknown UI feature id: ${id}` });
+        return;
+      }
+      item.channel = ch;
+      saveUiFeatures(cfg);
+      invalidateStateCache();
+      sendJson(res, 200, { ok: true, feature: item, features: cfg.features });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/security/flags") {
+      const body = await parseBody(req);
+      const cur = loadSecurityFlags(OPS_DIR);
+      const next = {
+        enableQrPair: body.enableQrPair !== undefined ? Boolean(body.enableQrPair) : cur.enableQrPair,
+        requireTotpLocal: body.requireTotpLocal !== undefined ? Boolean(body.requireTotpLocal) : cur.requireTotpLocal,
+        requireTotpRemote: body.requireTotpRemote !== undefined ? Boolean(body.requireTotpRemote) : cur.requireTotpRemote,
+      };
+      if ((next.requireTotpLocal || next.requireTotpRemote) && !loadTotpSecret(OPS_DIR)) {
+        sendJson(res, 400, { error: "Configure Offline TOTP secret first before enforcing TOTP." });
+        return;
+      }
+      const saved = saveSecurityFlags(next, OPS_DIR);
+      sendJson(res, 200, { ok: true, flags: saved, totpConfigured: Boolean(loadTotpSecret(OPS_DIR)) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/security/qr-pair") {
+      const flags = loadSecurityFlags(OPS_DIR);
+      if (!flags.enableQrPair) {
+        sendJson(res, 403, { error: "QR pairing is disabled in Security Flags." });
+        return;
+      }
+      const body = await parseBody(req);
+      const boundPort = server.address()?.port || PORT;
+      const tsIp = detectTailscaleIp();
+      const tunnelUrl = String(body.tunnelUrl || PUBLIC_URL || process.env.MIZAN_TUNNEL_URL || "").trim();
+      const wantCloud = (body.mode === "cloud" || Boolean(body.usePublic) || Boolean(body.useTunnel)) && Boolean(tunnelUrl);
+      let baseOrigin = `http://127.0.0.1:${boundPort}`;
+      let qrMode = "local";
+      let localOnlyWarning = null;
+      if (body.prefer || body.mode === "lan") {
+        const resolved = resolveQrBaseOrigin({
+          boundPort,
+          tailscaleIp: tsIp,
+          lanIp: detectLanIpv4Cached(),
+          tunnelUrl,
+          prefer: body.prefer || body.mode,
+        });
+        baseOrigin = resolved.baseOrigin;
+        qrMode = resolved.mode;
+        localOnlyWarning = resolved.localOnlyWarning;
+      } else if (wantCloud) {
+        baseOrigin = tunnelUrl.replace(/\/+$/, "");
+        qrMode = "cloud";
+      } else if ((body.mode === "tailscale" || Boolean(body.useTailscale)) && Boolean(tsIp)) {
+        baseOrigin = `http://${tsIp}:${boundPort}`;
+        qrMode = "tailscale";
+      }
+      const issued = PAIRING_STORE.issue();
+      const pairUrl = `${baseOrigin}/#pair=${issued.code}`;
+      const svg = renderQrSvg(pairUrl, { pixelSize: 184 });
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ ok: true, mode: qrMode, localOnlyWarning, code: issued.code, expiresAtMs: issued.expiresAtMs, ttlSec: issued.ttlSec, pairUrl, svg }));
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/security/totp/setup") {
+      const body = await parseBody(req);
+      let secret = loadTotpSecret(OPS_DIR);
+      if (!secret || body.reset === true) {
+        secret = generateTotpSecret();
+        saveTotpSecret(secret, OPS_DIR);
+      }
+      const uri = buildOtpAuthUri({ secret, account: "Founder", issuer: "Mizan" });
+      const svg = renderQrSvg(uri, { pixelSize: 184 });
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ ok: true, configured: true, uri, svg }));
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/security/totp/verify") {
+      const body = await parseBody(req);
+      const secret = loadTotpSecret(OPS_DIR);
+      if (!secret) {
+        sendJson(res, 400, { error: "Offline TOTP is not configured yet." });
+        return;
+      }
+      const valid = verifyTotp(secret, String(body.code || ""));
+      sendJson(res, 200, { ok: true, valid });
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/api/state") {
-      sendJson(res, 200, getFullState(), req);
+      const full = getFullState();
+      const isDemo = url.searchParams.get("demo") === "1";
+      sendJson(res, 200, isDemo ? buildDemoSafeState(full) : full, req);
       return;
     }
 
     if (req.method === "GET" && url.pathname === "/api/portfolio") {
       sendJson(res, 200, await getPortfolio());
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/super-view") {
+      const depth = Number(url.searchParams.get("depth") || 3);
+      const tree = buildLiveSuperViewTree(depth);
+      const cfEmail = typeof req.headers["cf-access-authenticated-user-email"] === "string"
+        ? req.headers["cf-access-authenticated-user-email"].trim()
+        : null;
+      sendJson(res, 200, {
+        ok: true,
+        tree,
+        meta: {
+          tailscaleIp: detectTailscaleIp(),
+          lanIp: detectLanIpv4Cached(),
+          tunnelUrl: PUBLIC_URL || process.env.MIZAN_TUNNEL_URL || null,
+          authenticatedUser: cfEmail,
+          cfWorkersAiEnabled: process.env.MIZAN_CF_AI_ENABLED === "1",
+        },
+      }, req);
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/super-view/command") {
+      const body = await parseBody(req);
+      const prompt = String(body.prompt || "").trim();
+      if (!prompt) {
+        sendJson(res, 400, { error: "prompt is required" }, req);
+        return;
+      }
+      const tree = buildLiveSuperViewTree(3);
+      const fleet = readJson(path.join(OPS_DIR, "FLEET-STATUS.json"), { agents: [] });
+      const routed = await routeCommandWithGuard({
+        prompt,
+        tree,
+        fleet,
+        mode: body.mode || "single",
+        selectedAgents: Array.isArray(body.selectedAgents) ? body.selectedAgents : [],
+        cfAiConfig: getCfWorkersAiConfig(),
+        allowExternalAi: body.allowExternalAi !== false,
+      });
+      if (routed.needsHandover) {
+        sendJson(res, 200, routed, req);
+        return;
+      }
+      const dispatched = [];
+      if (routed.mode === "broadcast") {
+        dispatched.push(cpSendDirective({ actionType: "BROADCAST", targetId: "ALL", project: body.project || "ALL", message: prompt }));
+      } else {
+        for (const targetId of routed.targets || []) {
+          dispatched.push(cpSendDirective({ actionType: "NOTE", targetId, project: body.project || "ALL", message: prompt }));
+        }
+      }
+      sendJson(res, 200, { ...routed, dispatchedCount: dispatched.length }, req);
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/super-view/escalate") {
+      const body = await parseBody(req);
+      try {
+        const resEsc = cpMizanEscalateAi({ agentId: body.agentId, prompt: body.prompt, project: body.project });
+        sendJson(res, 200, resEsc, req);
+      } catch (err) {
+        sendJson(res, 400, { error: err?.message || "Escalation failed" }, req);
+      }
       return;
     }
 
@@ -2877,372 +4624,70 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "POST" && url.pathname === "/api/missions/launch") {
       const body = await parseBody(req);
-      const project = String(body.project || "Personal Venture OS").trim();
-      const projectPath = expandHome(String(body.projectPath || "").trim()) || BRAIN_ROOT;
-      const goal = String(body.goal || "").trim();
-      const personaIds = Array.isArray(body.personaIds) ? body.personaIds.slice(0, 3) : [];
-      if (!goal || !personaIds.length) {
-        sendJson(res, 400, { error: "goal and 1-3 personaIds are required" });
-        return;
-      }
-      if (!fs.existsSync(projectPath)) {
-        sendJson(res, 400, { error: `Project path does not exist: ${projectPath}` });
-        return;
-      }
+      const r = await launchMission(body);
+      sendJson(res, r.status, r.body);
+      return;
+    }
 
-      const policy = loadEnterprisePolicy();
-      const maxWorkers = policy?.maxConcurrentWorkers || 3;
-      const runningCount = Array.from(ACTIVE_WORKERS.values()).filter((w) => w.status === "running").length;
-      if (runningCount + personaIds.length > maxWorkers) {
-        sendJson(res, 409, { error: `Concurrency cap reached (max ${maxWorkers} active workers; currently ${runningCount} running)` });
-        return;
-      }
+    if (req.method === "GET" && url.pathname === "/api/runs") {
+      sendJson(res, 200, { ok: true, runs: runsSnapshot() });
+      return;
+    }
 
-      const personasCfg = readJson(path.join(OPS_DIR, "PERSONAS.json"), { personas: [] });
-      const pMap = Object.fromEntries((personasCfg.personas || []).map((p) => [p.id, p]));
-      fs.mkdirSync(MISSION_LOGS_DIR, { recursive: true });
-
-      const launched = [];
-      const errors = [];
-      const useWorktree = Boolean(body.useWorktree);
-      const fsWarning = detectFsHazard(projectPath);
-      const cliOverride = ["claude", "opencode", "codex"].includes(String(body.cliOverride || "").toLowerCase())
-        ? String(body.cliOverride).toLowerCase()
-        : null;
-      const modelOverride = typeof body.modelOverride === "string" && body.modelOverride.trim() ? body.modelOverride.trim() : null;
-      const resumeSessionId = typeof body.resumeSessionId === "string" && body.resumeSessionId.trim() ? body.resumeSessionId.trim() : null;
-      const handoffPath = path.join(projectPath, "HANDOFF.md");
-      const handoffSnippet = body.sourceSessionId && fs.existsSync(handoffPath)
-        ? `\n\n--- Context Bridge (HANDOFF.md) ---\n${readText(handoffPath).slice(0, 1400)}`
-        : "";
-      for (const pid of personaIds) {
-        const persona = pMap[pid];
-        if (!persona) {
-          errors.push({ personaId: pid, error: `Unknown persona: ${pid}` });
-          continue;
-        }
-        const effectiveRunner = cliOverride || persona.cliRunner;
-        const workerId = `W-${Date.now().toString(36).toUpperCase()}-${pid.slice(0, 4).toUpperCase()}`;
-        const portBlock = allocatePortBlock(workerId);
-        let wtInfo = null;
-        const logFile = path.join(MISSION_LOGS_DIR, `${workerId}.log`);
-        try {
-          wtInfo = useWorktree ? createIsolatedWorktree(projectPath, workerId) : null;
-          const runCwd = wtInfo ? wtInfo.worktreePath : projectPath;
-          const fullPrompt = `${persona.promptPrefix}\n\nProject: ${project}\nMission Goal: ${goal}\nAllocated Port Block: ${portBlock.range} (use MIZAN_PORT=${portBlock.base})\nRules: Stay strictly within scope. Format your answer cleanly in Markdown (use tables/mermaid diagrams when helpful).${handoffSnippet}`;
-          const spec = buildCliCommand(effectiveRunner, fullPrompt, runCwd, {
-            isWorktree: Boolean(wtInfo),
-            readonly: Boolean(persona.readonly),
-            structuredOutput: true,
-            model: effectiveRunner === "claude" ? modelOverride : null,
-            resumeSessionId: effectiveRunner === "claude" ? resumeSessionId : null,
-          });
-          if (!spec) {
-            throw new Error(`Unsupported CLI runner: ${effectiveRunner}`);
-          }
-
-          fs.writeFileSync(
-            logFile,
-            `=== ${workerId} | ${persona.name} (${persona.cliRunner}) ===\nProject: ${project} (${runCwd})\nPort Block: ${portBlock.range} (MIZAN_PORT=${portBlock.base})\n${wtInfo ? `Worktree Branch: ${wtInfo.branch}\n` : ""}${fsWarning ? `FS Warning: ${fsWarning}\n` : ""}Goal: ${goal}\n\n`,
-            "utf8"
-          );
-          const outStream = fs.createWriteStream(logFile, { flags: "a" });
-
-          const proc = spawn(spec.cmd, spec.args, {
-            cwd: spec.cwd,
-            shell: Boolean(spec.shell),
-            env: {
-              ...process.env,
-              MIZAN_PORT: String(portBlock.base),
-              PORT: String(portBlock.base),
-              MIZAN_PORT_RANGE: portBlock.range,
-            },
-            windowsHide: true,
-            stdio: ["pipe", "pipe", "pipe"],
-          });
-          if (proc.stdin) {
-            if (spec.stdinPrompt) {
-              try { proc.stdin.write(spec.stdinPrompt + "\n"); } catch {}
-            }
-            if (spec.closeStdin) {
-              try { proc.stdin.end(); } catch {}
-            }
-          }
-          proc.stdout.pipe(outStream, { end: false });
-          proc.stderr.pipe(outStream, { end: false });
-
-          const nowMs = Date.now();
-          const nowIso = new Date(nowMs).toISOString();
-          const worker = {
-            id: workerId,
-            pid: proc.pid || 0,
-            personaId: persona.id,
-            personaName: persona.name,
-            cliRunner: persona.cliRunner,
-            readonly: Boolean(persona.readonly),
-            project,
-            goal: goal.slice(0, 140),
-            worktreePath: wtInfo ? wtInfo.worktreePath : null,
-            branch: wtInfo ? wtInfo.branch : "mission",
-            portBase: portBlock.base,
-            portRange: portBlock.range,
-            fsWarning,
-            status: "running",
-            startedAt: nowIso,
-            startedMs: nowMs,
-            lastOutputAt: nowMs,
-            lastSnippet: "",
-            finalAnswer: "",
-            usage: null,
-            recentLines: [],
-            errorCounts: new Map(),
-            blockerReason: null,
-            stallNotified: false,
-            exitCode: null,
-            logFile,
-            proc,
-          };
-          let capturedOutput = "";
-          const MAX_CAPTURE_CHARS = 512 * 1024;
-          const recordActivity = (chunk) => {
-            worker.lastOutputAt = Date.now();
-            if (worker.status === "stalled") {
-              worker.status = "running";
-              worker.blockerReason = null;
-            }
-            const textChunk = chunk.toString("utf8");
-            if (capturedOutput.length < MAX_CAPTURE_CHARS) {
-              capturedOutput += textChunk.slice(0, MAX_CAPTURE_CHARS - capturedOutput.length);
-            }
-            const lines = textChunk.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-            for (let i = lines.length - 1; i >= 0; i--) {
-              const readable = extractReadableSnippetFromLine(lines[i]);
-              if (readable) {
-                worker.lastSnippet = readable.slice(0, 120);
-                break;
-              }
-            }
-            for (const line of lines) {
-              const isJsonEvent = line.startsWith("{");
-              const isTelemetryLine = /^(?:step done \(|tool:\s*[a-z0-9_-]+$)/i.test(line.trim());
-              if (!isJsonEvent && !isTelemetryLine) {
-                const norm = line.toLowerCase().replace(/\d+/g, "#").slice(0, 100);
-                if (norm.length >= 3) {
-                  worker.recentLines.push(norm);
-                  if (worker.recentLines.length > 24) worker.recentLines.shift();
-                  const trigram = detect3GramLoop(worker.recentLines);
-                  if (trigram) {
-                    tripCircuitBreaker(worker, `3-gram action loop (${trigram.count}x): ${trigram.signature}`);
-                    break;
-                  }
-                }
-                if (
-                  /(?:error|exception|failed|typeerror|syntaxerror|eaddrinuse|err_)/i.test(line) &&
-                  !/(?:failed to load skill|codex_core::session|rmcp::transport|experimentalwarning|deprecationwarning)/i.test(line)
-                ) {
-                  const count = (worker.errorCounts.get(norm) || 0) + 1;
-                  worker.errorCounts.set(norm, count);
-                  if (count >= LOOP_ERROR_THRESHOLD) {
-                    tripCircuitBreaker(worker, `Repeated error loop (${count}x): ${line.slice(0, 100)}`);
-                    break;
-                  }
-                }
-              }
-            }
-          };
-          proc.stdout.on("data", recordActivity);
-          proc.stderr.on("data", recordActivity);
-          ACTIVE_WORKERS.set(workerId, worker);
-          updateLiveSession({
-            id: workerId,
-            project,
-            agentId: persona.preferredAgent,
-            role: `${persona.name} (PID ${worker.pid})`,
-            status: "running",
-            currentTask: goal.slice(0, 120),
-            branch: worker.branch,
-            updatedAt: nowIso,
-          });
-          logActivity({
-            category: "control-plane",
-            action: "worker_spawned",
-            project,
-            agent: persona.preferredAgent || persona.cliRunner,
-            status: "ok",
-            summary: `Spawned ${persona.name} (${persona.cliRunner}) on ${worker.branch} (PID ${worker.pid})`,
-          });
-
-          proc.on("close", (code) => {
-            releasePortBlock(workerId);
-            if (worker.status !== "blocked" && worker.status !== "stopped") {
-              worker.status = code === 0 ? "done" : "failed";
-            }
-            worker.exitCode = code;
-            const extracted = extractWorkerTelemetryAndAnswer(capturedOutput, persona.cliRunner);
-            worker.usage = extracted.usage;
-            if (code === 0 && extracted.finalAnswer) {
-              worker.finalAnswer = extracted.finalAnswer;
-            }
-            try {
-              const startedMs = worker.startedAt ? Date.parse(worker.startedAt) : Date.now();
-              const capMap = {
-                "claude-code": "deep-refactor",
-                codex: "verify-diff",
-                opencode: "boilerplate-docs",
-                antigravity: "browser-media",
-                cursor: "surgical-edit",
-              };
-              recordRouteOutcome({
-                capability: body.capability || capMap[persona.preferredAgent] || "deep-refactor",
-                agent: persona.preferredAgent || persona.cliRunner,
-                passed: code === 0 && worker.status === "done",
-                durationMs: Math.max(0, Date.now() - startedMs),
-                project,
-                brainRoot: BRAIN_ROOT,
-              });
-            } catch {}
-            if (code === 0 && worker.status === "done") {
-              const u = extracted.usage;
-              const usageSuffix = u.measured
-                ? ` (${u.input_tokens} in / ${u.output_tokens} out, $${u.cost_usd.toFixed(4)})`
-                : "";
-              logActivity({
-                category: "control-plane",
-                action: "worker_completed",
-                project,
-                agent: persona.preferredAgent || persona.cliRunner,
-                status: "ok",
-                summary: `${persona.name} completed${usageSuffix}`,
-                input_tokens: u.input_tokens,
-                output_tokens: u.output_tokens,
-                cost_usd: u.cost_usd,
-                token_measured: u.measured,
-              });
-            } else if (code !== 0 && worker.status !== "stopped") {
-              const u = extracted.usage;
-              logActivity({
-                category: "control-plane",
-                action: "worker_failed",
-                project,
-                agent: persona.preferredAgent || persona.cliRunner,
-                status: "failed",
-                summary: `${persona.name} exited with code ${code}${worker.lastSnippet ? `: ${worker.lastSnippet}` : ""}`,
-                input_tokens: u.input_tokens,
-                output_tokens: u.output_tokens,
-                cost_usd: u.cost_usd,
-                token_measured: u.measured,
-              });
-            }
-            if (!outStream.writableEnded) {
-              outStream.end(`\n=== EXITED code=${code} at ${new Date().toISOString()} ===\n`);
-            }
-            if (worker.status !== "blocked" && worker.status !== "stopped") {
-              updateLiveSession({
-                id: workerId,
-                project,
-                agentId: persona.preferredAgent,
-                role: `${persona.name} (PID ${worker.pid})`,
-                status: code === 0 ? "idle" : "paused",
-                currentTask: `[exit=${code}] ${goal.slice(0, 100)}`,
-                branch: worker.branch,
-                updatedAt: new Date().toISOString(),
-              });
-            }
-          });
-
-          proc.on("error", (err) => {
-            releasePortBlock(workerId);
-            worker.status = "failed";
-            worker.exitCode = -1;
-            worker.blockerReason = `Spawn error: ${err.message}`;
-            worker.lastSnippet = err.message;
-            if (!outStream.writableEnded) {
-              outStream.end(`\n=== SPAWN ERROR: ${err.message} ===\n`);
-            }
-            updateLiveSession({
-              id: workerId,
-              project,
-              agentId: persona.preferredAgent,
-              role: `${persona.name} (ERROR)`,
-              status: "paused",
-              currentTask: `[SPAWN ERROR] ${err.message}`,
-              branch: worker.branch,
-              updatedAt: new Date().toISOString(),
-            });
-            logActivity({
-              category: "control-plane",
-              action: "worker_failed",
-              project,
-              agent: persona.preferredAgent || persona.cliRunner,
-              status: "failed",
-              summary: `${persona.name} (${persona.cliRunner}) spawn error: ${err.message}`,
-            });
-          });
-
-          launched.push({
-            id: workerId,
-            pid: worker.pid,
-            personaName: persona.name,
-            cliRunner: persona.cliRunner,
-            portBase: portBlock.base,
-            portRange: portBlock.range,
-            worktreePath: worker.worktreePath,
-            branch: worker.branch,
-            fsWarning,
-          });
-        } catch (err) {
-          releasePortBlock(workerId);
-          const errMsg = err?.message || String(err);
-          fs.writeFileSync(
-            logFile,
-            `=== ${workerId} | ${persona.name} (${persona.cliRunner}): SPAWN FAILED ===\nProject: ${project}\nError: ${errMsg}\n`,
-            "utf8"
-          );
-          ACTIVE_WORKERS.set(workerId, {
-            id: workerId,
-            pid: 0,
-            personaId: persona.id,
-            personaName: persona.name,
-            cliRunner: persona.cliRunner,
-            project,
-            goal: goal.slice(0, 140),
-            worktreePath: wtInfo ? wtInfo.worktreePath : null,
-            branch: wtInfo ? wtInfo.branch : "failed",
-            portBase: portBlock.base,
-            portRange: portBlock.range,
-            fsWarning,
-            status: "failed",
-            startedAt: new Date().toISOString(),
-            startedMs: Date.now(),
-            lastOutputAt: Date.now(),
-            lastSnippet: errMsg.slice(0, 120),
-            recentLines: [],
-            errorCounts: new Map(),
-            blockerReason: errMsg,
-            stallNotified: false,
-            exitCode: -1,
-            logFile,
-            proc: null,
-          });
-          logActivity({
-            category: "control-plane",
-            action: "worker_failed",
-            project,
-            agent: persona.preferredAgent || persona.cliRunner,
-            status: "failed",
-            summary: `Failed to spawn ${persona.name} (${persona.cliRunner}): ${errMsg}`,
-          });
-          errors.push({ personaId: persona.id, personaName: persona.name, cliRunner: persona.cliRunner, error: errMsg });
-        }
-      }
-
-      logTelemetry("mission_launched", { project, personas: personaIds, count: launched.length, errorsCount: errors.length });
-      sendJson(res, launched.length > 0 ? 200 : 500, {
-        ok: launched.length > 0,
-        launched,
-        errors,
-        error: launched.length === 0 ? (errors.map((e) => `${e.personaName || e.personaId}: ${e.error}`).join("; ") || "Failed to launch any worker") : undefined,
+    if (req.method === "GET" && url.pathname === "/api/runs/stream") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "Connection": "keep-alive",
+        "X-Content-Type-Options": "nosniff",
       });
+      sseAdd(res);
+      return;
+    }
+
+    const runDetailMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/detail$/);
+    if (req.method === "GET" && runDetailMatch) {
+      const id = decodeURIComponent(runDetailMatch[1]);
+      if (!RUN_ID_RE.test(id)) { sendJson(res, 400, { error: "invalid runId" }); return; }
+      const d = runDetail(id);
+      if (!d) { sendJson(res, 404, { error: "unknown run" }); return; }
+      sendJson(res, 200, d, req);
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/analytics") {
+      sendJson(res, 200, { ok: true, kpis: computeKpis({ sinceMs: Date.now() - 7 * 24 * 3600 * 1000 }) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/runs") {
+      const body = await parseBody(req);
+      const goal = String(body.goal || "").trim();
+      if (!goal) { sendJson(res, 400, { error: "goal is required" }); return; }
+      if (goal.length > 4000) { sendJson(res, 400, { error: "goal too long (max 4000 chars)" }); return; }
+      const { norm, map } = allowedProjectPaths();
+      const projectPath = path.resolve(expandHome(String(body.projectPath || "").trim()) || BRAIN_ROOT);
+      if (!map.has(norm(projectPath))) {
+        sendJson(res, 400, { error: "projectPath is not BRAIN_ROOT or a known project" });
+        return;
+      }
+      const project = String(body.project || "").trim().slice(0, 80) || map.get(norm(projectPath));
+      const created = createRuns({ project, projectPath, goal, autoRunAll: Boolean(body.autoRunAll) });
+      await startRun(created[0].run_id);
+      const ids = new Set(created.map((r) => r.run_id));
+      sendJson(res, 200, { ok: true, runs: runsSnapshot().filter((r) => ids.has(r.run_id)) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/runs/action") {
+      const body = await parseBody(req);
+      try {
+        const r = await handleRunAction(body);
+        sendJson(res, r.status, r.body);
+      } catch (e) {
+        if (/^illegal transition|^unknown run/.test(String(e?.message))) sendJson(res, 409, { error: e.message });
+        else throw e;
+      }
       return;
     }
 
@@ -3345,6 +4790,20 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const dir = cpSendDirective({ actionType: "REDIRECT", targetId: id, project, message: text });
+      // Persist queued reply for --resume delivery (fixes closeStdin dead-reply trap)
+      const queuePath = path.join(OPS_DIR, "PENDING-REPLIES.json");
+      const queue = readJson(queuePath, { items: [] });
+      const replyEntry = {
+        id: `RPL-${Date.now().toString(36).toUpperCase()}`,
+        targetId: id,
+        project,
+        text,
+        status: "queued",
+        createdAt: new Date().toISOString(),
+      };
+      queue.items = [replyEntry, ...(queue.items || [])].slice(0, 100);
+      writeJson(queuePath, queue);
+
       // Clear active waiting_input/stalled alert once founder responds
       DISMISSED_DISCOVERED.set(id, Date.now());
       discoveryCache.ts = 0;
@@ -3358,7 +4817,10 @@ const server = http.createServer(async (req, res) => {
         sessData.updatedAt = sItem.updatedAt;
         writeJson(sessPath, sessData);
       }
-      sendJson(res, 200, { ok: true, id, delivery: "directive", entry: dir.entry });
+      const tsIp = detectTailscaleIp();
+      const lensPort = Number(process.env.MIZAN_LENS_PORT || 4750);
+      const lensUrl = `http://${tsIp || "127.0.0.1"}:${lensPort}/`;
+      sendJson(res, 200, { ok: true, id, delivery: "queued-resume", reply: replyEntry, entry: dir.entry, lensUrl });
       return;
     }
 
@@ -4136,6 +5598,88 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // Personal Chrome Extension Web Bridge (DISABLED by default per Founder directive 2026-12-05)
+    if (url.pathname.startsWith("/api/web-bridge/") && process.env.MIZAN_ENABLE_WEB_BRIDGE !== "1") {
+      sendJson(res, 410, { ok: false, disabled: true, error: "Web Bridge disabled by Founder (set MIZAN_ENABLE_WEB_BRIDGE=1 to re-enable)" }, req);
+      return;
+    }
+
+    // Personal Chrome Extension Web Bridge (DeepSeek / GLM / ChatGPT / Gemini open tabs)
+    if (req.method === "POST" && url.pathname === "/api/web-bridge/dispatch") {
+      const body = await parseBody(req);
+      const provider = String(body.provider || "").trim();
+      const prompt = String(body.prompt || "").trim();
+      const project = String(body.project || "Personal Venture OS").trim();
+      if (!provider || !prompt) {
+        sendJson(res, 400, { error: "provider and prompt are required" });
+        return;
+      }
+      const jobId = `WEB-${Date.now().toString(36).toUpperCase()}`;
+      const job = { id: jobId, provider, project, prompt, createdAt: new Date().toISOString(), timeoutMs: 120000 };
+      WEB_BRIDGE_QUEUE.push(job);
+      ACTIVE_WORKERS.set(jobId, {
+        id: jobId,
+        pid: 0,
+        personaId: "web-bridge",
+        personaName: `${provider} (Chrome Tab)`,
+        cliRunner: provider,
+        project,
+        goal: prompt.slice(0, 140),
+        readonly: true,
+        status: "running",
+        startedAt: job.createdAt,
+        startedMs: Date.now(),
+        lastOutputAt: Date.now(),
+        lastSnippet: `Queued for Chrome Extension (${provider})...`,
+        recentLines: [],
+        errorCounts: new Map(),
+        blockerReason: null,
+        finalAnswer: "",
+        exitCode: null,
+        proc: null,
+      });
+      logActivity({ category: "control-plane", action: "web_bridge_dispatch", project, agent: provider, status: "ok", summary: `Queued web-bridge prompt for ${provider}` });
+      sendJson(res, 200, { ok: true, jobId, connectedTabs: [...WEB_BRIDGE_TABS] });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/web-bridge/next") {
+      const tabsParam = String(url.searchParams.get("tabs") || "").split(",").map((s) => s.trim()).filter(Boolean);
+      WEB_BRIDGE_TABS.clear();
+      for (const t of tabsParam) WEB_BRIDGE_TABS.add(t);
+      const next = WEB_BRIDGE_QUEUE.shift() || null;
+      if (next && ACTIVE_WORKERS.has(next.id)) {
+        const w = ACTIVE_WORKERS.get(next.id);
+        w.lastOutputAt = Date.now();
+        w.lastSnippet = `Claimed by Chrome Extension — sending to ${next.provider} tab...`;
+        logActivity({ category: "control-plane", action: "web_bridge_claimed", project: next.project, agent: next.provider, status: "ok", summary: `Extension claimed ${next.id} (tabs: ${tabsParam.join(",")})` });
+      }
+      sendJson(res, 200, next || {}, req);
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/web-bridge/result") {
+      const body = await parseBody(req);
+      const jobId = String(body.id || "").trim();
+      const w = ACTIVE_WORKERS.get(jobId);
+      if (w) {
+        w.lastOutputAt = Date.now();
+        if (body.ok && body.answer) {
+          w.status = "completed";
+          w.exitCode = 0;
+          w.finalAnswer = String(body.answer);
+          w.lastSnippet = w.finalAnswer.slice(0, 120);
+        } else {
+          w.status = body.captchaRequired ? "blocked" : "failed";
+          w.exitCode = 1;
+          w.blockerReason = String(body.error || "Web bridge failed");
+          w.lastSnippet = w.blockerReason.slice(0, 120);
+        }
+      }
+      sendJson(res, 200, { ok: true }, req);
+      return;
+    }
+
     if (req.method === "POST" && url.pathname === "/api/mcps/toggle") {
       const body = await parseBody(req);
       const result = toggleMcp({
@@ -4182,14 +5726,15 @@ const server = http.createServer(async (req, res) => {
 
     sendJson(res, 404, { error: "Not found" });
   } catch (err) {
-    sendJson(res, 500, { error: err?.message || "Internal server error" });
+    const status = Number(err?.statusCode) >= 400 && Number(err?.statusCode) < 600 ? Number(err.statusCode) : 500;
+    sendJson(res, status, { error: err?.message || "Internal server error" });
   }
 });
 
 server.on("error", (err) => {
   if (err && err.code === "EADDRINUSE") {
     console.log(`\n[Mizan] Action Center is already running on http://${HOST}:${PORT}`);
-    console.log(`        Open it directly: http://127.0.0.1:${PORT}/?token=${AC_TOKEN}`);
+    console.log(`        Open http://127.0.0.1:${PORT}/ (read Bearer token from ops/.ac-token or scan QR in Security & Mobile)`);
     console.log(`        Or run on another port: node bin/mizan.mjs start --port ${PORT + 1}\n`);
     process.exit(0);
   }
@@ -4201,16 +5746,29 @@ server.on("error", (err) => {
   process.exit(1);
 });
 
+for (const sig of ["SIGINT", "SIGTERM"]) {
+  process.on(sig, () => {
+    for (const h of RUN_TIMERS.values()) clearTimeout(h);
+    RUN_TIMERS.clear();
+    stopSse();
+    process.exit(0);
+  });
+}
+
 server.listen(PORT, HOST, () => {
   const addr = server.address();
   const actualPort = typeof addr === "object" && addr ? addr.port : PORT;
   const tsIp = detectTailscaleIp();
-  console.log(`Brain v2 Action Center (Hardened) running at http://127.0.0.1:${actualPort}`);
-  console.log(`Remote Streamable HTTP MCP: http://127.0.0.1:${actualPort}/mcp (Bearer auth, 5 safe control-plane tools)`);
-  console.log(`Token file: ${path.join(OPS_DIR, ".ac-token")} (gitignored)`);
-  console.log(`Local unlock URL: http://127.0.0.1:${actualPort}/?token=${AC_TOKEN}`);
-  if (TAILSCALE_MODE && tsIp) {
-    console.log(`Tailscale mobile URL: http://${tsIp}:${actualPort}/?token=${AC_TOKEN}`);
+  console.log(`Brain v2 Action Center (Hardened) running at http://${HOST}:${actualPort}`);
+  console.log(`Remote Streamable HTTP MCP: http://${HOST}:${actualPort}/mcp (Bearer auth, 5 safe control-plane tools)`);
+  console.log(`Token file: ${path.join(OPS_DIR, ".ac-token")} (gitignored; never printed to stdout)`);
+  if (TAILSCALE_MODE && tsIp && HOST === "127.0.0.1") {
+    const tsServer = http.createServer(server.listeners("request")[0]);
+    tsServer.listen(actualPort, tsIp, () => {
+      console.log(`Tailscale mobile listener active at http://${tsIp}:${actualPort}/ (bound strictly to Tailscale IP, never 0.0.0.0)`);
+    });
+  } else if (TAILSCALE_MODE && !tsIp) {
+    console.log("Tailscale mode requested, but no 100.64.0.0/10 interface detected; staying bound to 127.0.0.1 (fail-closed).");
   }
   console.log(`Source of truth: ${BRAIN_ROOT}`);
   kernelSupervisor.start();

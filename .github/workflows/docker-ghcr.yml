@@ -1,0 +1,40 @@
+name: Publish Docker Image (GHCR)
+
+on:
+  release:
+    types: [published]
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  docker-ghcr:
+    name: Build & Push ghcr.io/csa7mdm/mizan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      - name: Build, smoke-test, and push image
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          docker build -t ghcr.io/csa7mdm/mizan:${VERSION} -t ghcr.io/csa7mdm/mizan:latest .
+          CID=$(docker run -d --rm -p 127.0.0.1:14321:4321 ghcr.io/csa7mdm/mizan:${VERSION})
+          sleep 3
+          curl -fsS http://127.0.0.1:14321/api/health
+          docker stop "$CID"
+          docker push ghcr.io/csa7mdm/mizan:${VERSION}
+          docker push ghcr.io/csa7mdm/mizan:latest

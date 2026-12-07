@@ -1,0 +1,50 @@
+{
+  "schema": "mizan.ui-features.v1",
+  "defaultChannel": "founder-lab",
+  "features": [
+    {
+      "id": "zen-ma-operate",
+      "title": "Zen Ma Calm Layout & Operate Queue",
+      "titleAr": "واجهة Zen Ma الهادئة وصف المهام",
+      "channel": "public",
+      "ownerFile": "action-center/plugins/zen-ma.js"
+    },
+    {
+      "id": "arena-models",
+      "title": "Multi-Model Arena (SSE Comparison)",
+      "titleAr": "مقارنة النماذج المباشرة (Arena)",
+      "channel": "public",
+      "ownerFile": "action-center/index.html"
+    },
+    {
+      "id": "qr-totp-offline",
+      "title": "60s QR Pairing + Offline RFC 6238 TOTP 2FA",
+      "titleAr": "ربط QR + توثيق ثنائي بدون إنترنت",
+      "channel": "public",
+      "ownerFile": "ops/qr-totp.mjs"
+    },
+    {
+      "id": "super-view",
+      "title": "Mizan Super-View Spatial Tree (/super)",
+      "titleAr": "شجرة Mizan Super-View التفاعلية (/super)",
+      "channel": "rnd",
+      "href": "/super",
+      "ownerFile": "action-center/super.html",
+      "manifestRef": "ops/RND-PUBLIC-MANIFEST.json"
+    },
+    {
+      "id": "ui-inspector",
+      "title": "Live UI Origin Inspector & Graduation Panel",
+      "titleAr": "فاحص العناصر وترقية المزايا (PUBLIC vs R&D)",
+      "channel": "rnd",
+      "ownerFile": "ops/UI-FEATURES.json"
+    },
+    {
+      "id": "founder-telemetry",
+      "title": "Founder Telemetry, Meta-Cognition & Fleet Switchboard",
+      "titleAr": "مؤشرات المؤسس والتحكم في الـ MCPs",
+      "channel": "rnd",
+      "ownerFile": "action-center/server.mjs"
+    }
+  ]
+}

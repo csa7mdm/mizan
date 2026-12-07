@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Mizan Federated Knowledge — Hardcoded Fail-Closed 7-Stage Privacy Distiller & Ed25519 Signer
+ * Mizan Federated Knowledge: Hardcoded Fail-Closed 7-Stage Privacy Distiller & Ed25519 Signer
  * Zero external dependencies (Node 24 built-ins only).
  *
  * Security Invariants (Hardcoded, Non-Bypassable):

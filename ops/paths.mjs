@@ -43,6 +43,23 @@ export function readRegistry(brainRoot = defaultBrainRoot()) {
   }
 }
 
+// Fail-open targets used when a plugin's plugins.json entry is missing entirely.
+const PLUGIN_FALLBACKS = { "gemini-cli": "codex", "langextract-core": "python-local" };
+
+/**
+ * Removable plugin worker: { use } is the id itself when the plugin is enabled and its exe exists,
+ * otherwise its fallback. Ids that are not plugins pass through unchanged. Never throws.
+ */
+export function resolvePlugin(id, { brainRoot = defaultBrainRoot() } = {}) {
+  const entry = readRegistry(brainRoot)[id];
+  const fallback = (entry && typeof entry.fallback === "string" && entry.fallback) || PLUGIN_FALLBACKS[id] || null;
+  if (!fallback) return { id, isPlugin: false, available: true, exe: null, fallback: null, use: id };
+  const exe = expandHome(entry?.exe || "");
+  let available = false;
+  try { available = Boolean(entry) && entry.enabled !== false && Boolean(exe) && fs.existsSync(exe); } catch {}
+  return { id, isPlugin: true, available, exe: available ? exe : null, fallback, use: available ? id : fallback };
+}
+
 export function resolveWorkspaceRoot({ brainRoot = defaultBrainRoot() } = {}) {
   const envWs = expandHome(process.env.MIZAN_WORKSPACE || "");
   if (envWs) return path.resolve(envWs);

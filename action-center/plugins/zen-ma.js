@@ -208,20 +208,21 @@
         ? (isAr ? `${activeRunning} يعمل بهدوء الآن` : `${activeRunning} working quietly`)
         : (isAr ? "كل شيء هادئ وسليم" : "All clear");
 
-    const curModel = window.ZEN_MODEL || localStorage.getItem("mizan_zen_model") || "claude:haiku";
+    const savedModel = window.ZEN_MODEL || localStorage.getItem("mizan_zen_model") || "claude:sonnet";
+    const curModel = savedModel.startsWith("web:") ? "claude:sonnet" : savedModel;
     const modelOptionsHtml = [
+      ["claude:sonnet", "Claude Sonnet (Primary)"],
       ["claude:haiku", "Claude Haiku (Fast)"],
+      ["codex:", "Codex (Diff / Tests)"],
       ["opencode:", "OpenCode ($0 Free)"],
-      ["codex:", "Codex"],
-      ["claude:sonnet", "Claude Sonnet"],
     ].map(([v, label]) => `<option value="${v}" ${curModel === v ? "selected" : ""}>${label}</option>`).join("");
 
     const quickAskBarHtml = `
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 14px;border-radius:14px;margin-bottom:16px;border:1px solid rgba(212,168,83,.22);background:rgba(15,23,42,.58)">
+      <div id="zenQuickBar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 14px;border-radius:14px;margin-bottom:16px;border:1px solid rgba(212,168,83,.22);background:rgba(15,23,42,.58)">
         <select id="zenQuickModel" onchange="window.ZEN_MODEL=this.value;localStorage.setItem('mizan_zen_model',this.value)" style="font-size:12px;padding:7px 10px;border-radius:9px;background:rgba(2,6,23,.8);color:#f8fafc;border:1px solid rgba(148,163,184,.2)">
           ${modelOptionsHtml}
         </select>
-        <input id="zenQuickInput" dir="auto" type="text" style="flex:1;min-width:180px;padding:8px 12px;border-radius:9px;font-size:13px" placeholder="${isAr ? "اسأل أي موديل مباشرة هنا..." : "Ask any model right here..."}" onkeydown="if(event.key==='Enter')sendZenQuickPrompt()" />
+        <input id="zenQuickInput" dir="auto" type="text" style="flex:1;min-width:180px;padding:8px 12px;border-radius:9px;font-size:13px" placeholder="${isAr ? "أرسل مهمة مباشرة إلى Claude أو Codex..." : "Dispatch a task to Claude or Codex..."}" onkeydown="if(event.key==='Enter')sendZenQuickPrompt()" />
         <button class="gold" onclick="sendZenQuickPrompt()" style="padding:8px 16px;border-radius:9px;font-size:12.5px">${isAr ? "إرسال" : "Send"}</button>
       </div>
     `;

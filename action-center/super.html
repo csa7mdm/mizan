@@ -1,0 +1,709 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mizan Super-View · Zen Spatial Tree</title>
+  <style>
+    :root {
+      --bg: #0c1016;
+      --surface: #131922;
+      --card: #18202c;
+      --line: #273244;
+      --fg: #e7edf5;
+      --mut: #8e9cb0;
+      --pri: #58a6ff;
+      --ok: #3fb950;
+      --warn: #e8a23a;
+      --err: #f2555a;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f6f8fb;
+        --surface: #ffffff;
+        --card: #ffffff;
+        --line: #dbe3ee;
+        --fg: #182230;
+        --mut: #5c6c82;
+        --pri: #2563eb;
+        --ok: #16a34a;
+        --warn: #d97706;
+        --err: #dc2626;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      background: var(--bg);
+      color: var(--fg);
+      font: 13px/1.5 system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    .surface {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 12px 16px;
+    }
+    .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .group { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--card);
+      color: var(--fg);
+      font-size: 12px;
+      cursor: pointer;
+      text-decoration: none;
+      transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, background 0.18s ease;
+    }
+    .pill:hover { border-color: var(--pri); transform: translateY(-1px); }
+    .pill.active {
+      border-color: var(--pri);
+      background: color-mix(in srgb, var(--pri) 16%, var(--card));
+      font-weight: 600;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+    .dot-ok { background: var(--ok); box-shadow: 0 0 8px color-mix(in srgb, var(--ok) 60%, transparent); }
+    .dot-warn { background: var(--warn); box-shadow: 0 0 8px color-mix(in srgb, var(--warn) 60%, transparent); }
+    .dot-err { background: var(--err); }
+    .dot-pri { background: var(--pri); box-shadow: 0 0 10px color-mix(in srgb, var(--pri) 65%, transparent); }
+    .mut { color: var(--mut); }
+
+    /* Spatial Canvas */
+    .canvas-shell {
+      position: relative;
+      border-radius: 18px;
+      border: 1px solid var(--line);
+      background-color: var(--surface);
+      background-image: radial-gradient(color-mix(in srgb, var(--fg) 10%, transparent) 1px, transparent 1px);
+      background-size: 22px 22px;
+      overflow-x: auto;
+      overflow-y: hidden;
+    }
+    .tree-stage {
+      position: relative;
+      min-width: 780px;
+      height: 390px;
+      direction: ltr;
+    }
+    .tree-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    .branch {
+      fill: none;
+      stroke: color-mix(in srgb, var(--fg) 18%, transparent);
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      transition: stroke 0.25s ease, stroke-width 0.25s ease;
+    }
+    .branch.active { stroke: color-mix(in srgb, var(--pri) 72%, transparent); stroke-width: 2.2; }
+    .branch.firing {
+      stroke: var(--pri);
+      stroke-width: 2.8;
+      stroke-dasharray: 6 5;
+      animation: dashFlow 0.7s linear infinite;
+    }
+    @keyframes dashFlow { to { stroke-dashoffset: -22; } }
+
+    .zen-node {
+      position: absolute;
+      transform: translate(-50%, -50%) scale(1);
+      border-radius: 999px;
+      border: 1.25px solid var(--line);
+      background: var(--card);
+      color: var(--fg);
+      padding: 8px 14px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      box-shadow: 0 6px 18px color-mix(in srgb, #000 18%, transparent);
+      transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, opacity 0.2s ease, background 0.2s ease;
+      user-select: none;
+      white-space: nowrap;
+      animation: popIn 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .zen-node.smooth-card { border-radius: 18px; padding: 9px 14px; }
+    .zen-node.root-orb {
+      padding: 12px 18px;
+      border-width: 1.5px;
+      border-color: var(--pri);
+      background: color-mix(in srgb, var(--pri) 14%, var(--card));
+      box-shadow: 0 0 24px color-mix(in srgb, var(--pri) 22%, transparent);
+    }
+    .zen-node:hover { border-color: var(--pri); transform: translate(-50%, -53%) scale(1.03); z-index: 20; }
+    .zen-node.open { border-color: var(--pri); background: color-mix(in srgb, var(--pri) 9%, var(--card)); }
+    .zen-node.selected {
+      border-color: var(--pri);
+      background: color-mix(in srgb, var(--pri) 20%, var(--card));
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--pri) 28%, transparent);
+    }
+    .zen-node.dim { opacity: 0.44; }
+    .zen-node.firing { animation: nodePulse 0.8s ease-out 2; }
+    @keyframes popIn {
+      from { opacity: 0; transform: translate(-50%, -50%) scale(0.84); }
+      to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+    }
+    @keyframes nodePulse {
+      0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--pri) 60%, transparent); }
+      70% { box-shadow: 0 0 0 12px transparent; }
+      100% { box-shadow: 0 0 0 0 transparent; }
+    }
+    .tag {
+      font-size: 11.5px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--fg) 8%, transparent);
+      color: var(--mut);
+    }
+    .j-btn {
+      font-size: 11.5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid color-mix(in srgb, var(--pri) 50%, var(--line));
+      color: var(--pri);
+      background: color-mix(in srgb, var(--pri) 10%, var(--card));
+      text-decoration: none;
+    }
+    .j-btn:hover { background: var(--pri); color: #fff; }
+    .btn-primary {
+      background: var(--pri);
+      color: #fff;
+      border: none;
+      border-radius: 999px;
+      padding: 8px 18px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .input-cmd {
+      flex: 1;
+      border-radius: 999px;
+      padding: 9px 14px;
+      font-size: 12.5px;
+      outline: none;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      color: var(--fg);
+    }
+    .input-cmd:focus { border-color: var(--pri); }
+    .warn-box {
+      border-radius: 14px;
+      border: 1px solid var(--warn);
+      background: color-mix(in srgb, var(--warn) 12%, var(--card));
+      padding: 10px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .feed-item {
+      font-size: 12px;
+      padding: 7px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: color-mix(in srgb, var(--bg) 55%, var(--card));
+      color: var(--mut);
+    }
+    .auth-box {
+      max-width: 440px;
+      margin: 40px auto;
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+    }
+    /* Mobile Bubble Rail below 700px */
+    .mobile-rail { display: none; padding: 12px; flex-direction: column; gap: 10px; }
+    @media (max-width: 700px) {
+      .tree-stage { display: none; }
+      .mobile-rail { display: flex; }
+    }
+    .m-card {
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--card);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- Auth Gate -->
+    <div id="auth-gate" class="surface auth-box">
+      <div style="font-weight:700;">مطلوب توكن Mizan Action Center</div>
+      <div class="mut" style="font-size:12px;">هات التوكن من <code>ops/.ac-token</code> أو امسح الـ QR Code.</div>
+      <input id="tok-in" class="input-cmd" style="direction:ltr;" placeholder="Bearer token" autocomplete="off" />
+      <div class="row">
+        <span id="tok-err" style="color:var(--err);font-size:12px;"></span>
+        <button id="tok-save" class="btn-primary">دخول</button>
+      </div>
+    </div>
+
+    <!-- Main App -->
+    <div id="app" style="display:none;flex-direction:column;gap:12px;">
+      <header class="surface row">
+        <div class="group">
+          <span class="dot dot-pri" style="width:11px;height:11px;"></span>
+          <div>
+            <div style="font-weight:700;font-size:14px;">Mizan Super-View</div>
+            <div class="mut" style="font-size:12px;" id="sub-line">دوس على أي جهاز لتفتيح مشاريعه، ودوس على المشروع لتظهر الـ Agents</div>
+          </div>
+        </div>
+        <div class="group">
+          <span id="badge-sso" class="pill" style="display:none;"></span>
+          <span id="badge-net" class="pill"><span class="dot dot-ok"></span> Local</span>
+          <button id="btn-focus" class="pill active">🎯 Zen Focus</button>
+          <button id="btn-refresh" class="pill">↻ تحديث</button>
+          <a class="pill" href="/">Action Center ↗</a>
+        </div>
+      </header>
+
+      <!-- Spatial Breadcrumb -->
+      <div class="row" style="padding:0 4px;">
+        <div id="breadcrumb" class="group"></div>
+        <div id="kpi-strip" class="mut" style="font-size:12px;"></div>
+      </div>
+
+      <!-- Spatial Tree Canvas + Responsive Mobile Bubble Rail -->
+      <div class="canvas-shell">
+        <div id="tree-stage" class="tree-stage"></div>
+        <div id="mobile-rail" class="mobile-rail"></div>
+        <div class="row" style="padding:8px 14px;border-top:1px solid var(--line);font-size:12px;">
+          <span class="mut">🌿 الشجرة مقفولة افتراضياً لراحة العين · زرار ↗ يفتح رحلة المشروع الكاملة في Action Center</span>
+          <button id="btn-reset-tree" class="pill" style="padding:3px 10px;">إعادة طي الشجرة</button>
+        </div>
+      </div>
+
+      <!-- Command & Privacy-Guarded Routing Dock -->
+      <section class="surface" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="row">
+          <div class="group">
+            <button id="mode-single" class="pill active">1 Agent</button>
+            <button id="mode-group" class="pill">Group</button>
+            <button id="mode-all" class="pill">Broadcast All</button>
+            <span id="target-pill" class="pill active" style="cursor:default;">اختار Agent</span>
+          </div>
+          <label class="pill" style="user-select:none;">
+            <input type="checkbox" id="chk-cfai" checked />
+            <span>CF Workers AI (Safe-Only + تحذير Fallback)</span>
+          </label>
+        </div>
+
+        <div id="guard-banner" style="display:none;"></div>
+
+        <div class="group" style="width:100%;">
+          <input id="cmd-input" class="input-cmd" placeholder="اكتب أمر لـ Agent واحد أو للكل (لو فيه كود أو أسرار هيظهرلك تحذير وتسليم للأسطول)..." />
+          <button id="btn-send" class="btn-primary">توجيه</button>
+        </div>
+
+        <div id="feed" style="display:flex;flex-direction:column;gap:6px;"></div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const S = {
+      tree: null,
+      meta: null,
+      focusMode: true,
+      openInstances: new Set(), // Collapsed by default!
+      openProjects: new Set(),
+      mode: "single",           // single | group | all
+      selectedAgents: new Set(),
+      firingIds: new Set(),
+      pendingGuard: null,
+      feed: [],
+    };
+
+    function getToken() {
+      const qs = new URLSearchParams(location.search).get("token");
+      if (qs) {
+        localStorage.setItem("mizan_ac_token", qs);
+        history.replaceState({}, "", location.pathname);
+      }
+      const h = location.hash.match(/pair=([a-zA-Z0-9_-]+)/);
+      if (h) localStorage.setItem("mizan_pair_code", h[1]);
+      return localStorage.getItem("mizan_ac_token") || "";
+    }
+
+    async function api(path, opts = {}) {
+      const tok = getToken();
+      const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+      if (tok) headers["Authorization"] = "Bearer " + tok;
+      const res = await fetch(path, { ...opts, headers });
+      if (res.status === 401) {
+        showAuth();
+        throw new Error("Unauthorized");
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function showAuth(msg = "") {
+      document.getElementById("app").style.display = "none";
+      const g = document.getElementById("auth-gate");
+      g.style.display = "flex";
+      document.getElementById("tok-err").textContent = msg;
+    }
+
+    async function loadSuperView() {
+      try {
+        const res = await api("/api/super-view");
+        S.tree = res.tree;
+        S.meta = res.meta || {};
+        document.getElementById("auth-gate").style.display = "none";
+        document.getElementById("app").style.display = "flex";
+        render();
+      } catch (e) {
+        if (e.message !== "Unauthorized") {
+          S.feed.unshift("خطأ تحميل: " + e.message);
+          renderFeed();
+        }
+      }
+    }
+
+    function cubic(x1, y1, x2, y2) {
+      const mx = (x1 + x2) / 2;
+      return `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`;
+    }
+
+    function toggleInstance(id) {
+      if (S.openInstances.has(id)) {
+        S.openInstances.delete(id);
+        const inst = (S.tree?.instances || []).find((x) => x.id === id);
+        (inst?.projects || []).forEach((p) => S.openProjects.delete(p.id));
+      } else {
+        if (S.focusMode) { S.openInstances.clear(); S.openProjects.clear(); }
+        S.openInstances.add(id);
+      }
+      render();
+    }
+
+    function toggleProject(instId, projId) {
+      if (S.openProjects.has(projId)) {
+        S.openProjects.delete(projId);
+      } else {
+        if (S.focusMode) S.openProjects.clear();
+        S.openInstances.add(instId);
+        S.openProjects.add(projId);
+      }
+      render();
+    }
+
+    function toggleAgent(agentId, ev) {
+      if (ev) ev.stopPropagation();
+      if (S.mode === "all") {
+        S.mode = "single";
+        S.selectedAgents = new Set([agentId]);
+      } else if (S.mode === "single") {
+        S.selectedAgents = new Set([agentId]);
+      } else {
+        if (S.selectedAgents.has(agentId)) S.selectedAgents.delete(agentId);
+        else S.selectedAgents.add(agentId);
+      }
+      render();
+    }
+
+    function dotClass(st) {
+      if (st === "err") return "dot-err";
+      if (st === "warn") return "dot-warn";
+      return "dot-ok";
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function renderTree() {
+      const stage = document.getElementById("tree-stage");
+      const mobile = document.getElementById("mobile-rail");
+      if (!S.tree) return;
+
+      const instances = S.tree.instances || [];
+      const W = 880, H = 390;
+      const hasInst = S.openInstances.size > 0;
+      const hasProj = S.openProjects.size > 0;
+
+      const xRoot = hasProj ? 92 : (hasInst ? 155 : 290);
+      const xInst = hasProj ? 290 : (hasInst ? 365 : 540);
+      const xProj = hasProj ? 515 : 620;
+      const xAgent = 755;
+      const yRoot = H / 2;
+
+      const paths = [];
+      const nodes = [];
+
+      nodes.push(`
+        <div class="zen-node root-orb" style="left:${xRoot}px;top:${yRoot}px;" onclick="S.openInstances.clear();S.openProjects.clear();render();">
+          <span class="dot dot-pri"></span>
+          <strong>${esc(S.tree.root?.name || "Mizan")}</strong>
+          <span class="tag">${instances.length} node${instances.length > 1 ? "s" : ""}</span>
+        </div>
+      `);
+
+      const instSpan = Math.min(220, Math.max(0, instances.length - 1) * 120);
+      const instStart = H / 2 - instSpan / 2;
+
+      instances.forEach((inst, i) => {
+        const yI = instances.length === 1 ? yRoot : instStart + i * (instSpan / (instances.length - 1));
+        const isOpen = S.openInstances.has(inst.id);
+        const isDim = hasInst && !isOpen && S.focusMode;
+        const isFire = S.firingIds.has(inst.id);
+
+        paths.push(`<path d="${cubic(xRoot + 62, yRoot, xInst - 76, yI)}" class="branch ${isFire ? "firing" : (isOpen ? "active" : "")}" />`);
+        nodes.push(`
+          <div class="zen-node smooth-card ${isOpen ? "open" : ""} ${isDim ? "dim" : ""} ${isFire ? "firing" : ""}"
+               style="left:${xInst}px;top:${yI}px;" onclick="toggleInstance('${esc(inst.id)}')">
+            <span class="dot ${dotClass(inst.status)}"></span>
+            <strong style="font-size:12.5px;">${esc(inst.name)}</strong>
+            <span class="tag">${esc(inst.tag)}</span>
+            <span class="mut">${isOpen ? "−" : "+"}</span>
+          </div>
+        `);
+
+        if (isOpen) {
+          const projs = inst.projects || [];
+          const pSpan = Math.min(280, Math.max(0, projs.length - 1) * 76);
+          const pStart = H / 2 - pSpan / 2;
+          projs.forEach((p, pi) => {
+            const yP = projs.length === 1 ? yI : pStart + pi * (pSpan / (projs.length - 1));
+            const pOpen = S.openProjects.has(p.id);
+            const pDim = hasProj && !pOpen && S.focusMode;
+            const pFire = S.firingIds.has(p.id);
+
+            paths.push(`<path d="${cubic(xInst + 82, yI, xProj - 84, yP)}" class="branch ${pFire ? "firing" : (pOpen ? "active" : "")}" />`);
+            nodes.push(`
+              <div class="zen-node smooth-card ${pOpen ? "open" : ""} ${pDim ? "dim" : ""} ${pFire ? "firing" : ""}"
+                   style="left:${xProj}px;top:${yP}px;" onclick="toggleProject('${esc(inst.id)}','${esc(p.id)}')">
+                <span class="dot ${dotClass(p.status)}"></span>
+                <span style="font-weight:600;font-size:12px;">${esc(p.name)}</span>
+                <span class="tag">${esc(p.tag)}</span>
+                <a class="j-btn" href="${esc(p.journeyUrl || "/")}" onclick="event.stopPropagation()" title="Open Project Journey">↗</a>
+              </div>
+            `);
+
+            if (pOpen) {
+              const ags = p.agents || [];
+              const aSpan = Math.min(280, Math.max(0, ags.length - 1) * 68);
+              const aStart = H / 2 - aSpan / 2;
+              ags.forEach((a, ai) => {
+                const yA = ags.length === 1 ? yP : aStart + ai * (aSpan / (ags.length - 1));
+                const isSel = S.mode === "all" || S.selectedAgents.has(a.id);
+                const aFire = S.firingIds.has(a.id);
+
+                paths.push(`<path d="${cubic(xProj + 86, yP, xAgent - 62, yA)}" class="branch ${aFire ? "firing" : (isSel ? "active" : "")}" />`);
+                nodes.push(`
+                  <div class="zen-node ${isSel ? "selected" : ""} ${aFire ? "firing" : ""}"
+                       style="left:${xAgent}px;top:${yA}px;" onclick="toggleAgent('${esc(a.id)}', event)">
+                    <span class="dot ${dotClass(a.status)}"></span>
+                    <span style="font-weight:600;font-size:12px;">${esc(a.name)}</span>
+                    <span class="tag">${esc(a.quotaState === "green" ? "OK" : a.quotaState)}</span>
+                  </div>
+                `);
+              });
+            }
+          });
+        }
+      });
+
+      stage.innerHTML = `<svg class="tree-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${paths.join("")}</svg>${nodes.join("")}`;
+
+      // Responsive Mobile Bubble Rail
+      mobile.innerHTML = instances.map((inst) => {
+        const isOpen = S.openInstances.has(inst.id);
+        return `
+          <div class="m-card">
+            <div class="row" style="cursor:pointer;" onclick="toggleInstance('${esc(inst.id)}')">
+              <div class="group"><span class="dot ${dotClass(inst.status)}"></span><strong>${esc(inst.name)}</strong><span class="tag">${esc(inst.tag)}</span></div>
+              <span class="mut">${isOpen ? "▾" : "▸"}</span>
+            </div>
+            ${isOpen ? (inst.projects || []).map((p) => {
+              const pOpen = S.openProjects.has(p.id);
+              return `
+                <div class="m-card" style="background:var(--surface);">
+                  <div class="row" style="cursor:pointer;" onclick="toggleProject('${esc(inst.id)}','${esc(p.id)}')">
+                    <div class="group"><span class="dot ${dotClass(p.status)}"></span><span>${esc(p.name)}</span><span class="tag">${esc(p.tag)}</span></div>
+                    <a class="j-btn" href="${esc(p.journeyUrl || "/")}" onclick="event.stopPropagation()">↗</a>
+                  </div>
+                  ${pOpen ? `<div class="group">${(p.agents || []).map((a) => {
+                    const isSel = S.mode === "all" || S.selectedAgents.has(a.id);
+                    return `<button class="pill ${isSel ? "active" : ""}" onclick="toggleAgent('${esc(a.id)}', event)"><span class="dot ${dotClass(a.status)}"></span>${esc(a.name)}</button>`;
+                  }).join("")}</div>` : ""}
+                </div>
+              `;
+            }).join("") : ""}
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderMetaAndControls() {
+      const m = S.meta || {};
+      const net = [];
+      if (m.tailscaleIp) net.push("Tailscale");
+      if (m.tunnelUrl) net.push("CF Tunnel");
+      if (!net.length) net.push("Local");
+      document.getElementById("badge-net").innerHTML = `<span class="dot dot-ok"></span> ${esc(net.join(" + "))}`;
+
+      const sso = document.getElementById("badge-sso");
+      if (m.authenticatedUser) {
+        sso.style.display = "inline-flex";
+        sso.textContent = "Gmail SSO: " + m.authenticatedUser;
+      } else {
+        sso.style.display = "none";
+      }
+
+      document.getElementById("btn-focus").classList.toggle("active", S.focusMode);
+      document.getElementById("mode-single").classList.toggle("active", S.mode === "single");
+      document.getElementById("mode-group").classList.toggle("active", S.mode === "group");
+      document.getElementById("mode-all").classList.toggle("active", S.mode === "all");
+
+      const r = S.tree?.root || {};
+      document.getElementById("kpi-strip").textContent = `Agents: ${r.healthyAgents || 0} Ready · ${r.conservedAgents || 0} Conserved`;
+
+      // Breadcrumb
+      const bc = [`<button class="pill" style="padding:3px 10px;" onclick="S.openInstances.clear();S.openProjects.clear();render();">🌿 Mizan</button>`];
+      const oi = [...S.openInstances][0];
+      if (oi) {
+        const inst = (S.tree?.instances || []).find((x) => x.id === oi);
+        if (inst) bc.push(`<span class="mut">›</span><span class="pill active" style="padding:3px 10px;">${esc(inst.name)}</span>`);
+      }
+      const op = [...S.openProjects][0];
+      if (op) {
+        for (const inst of S.tree?.instances || []) {
+          const p = (inst.projects || []).find((x) => x.id === op);
+          if (p) bc.push(`<span class="mut">›</span><span class="pill active" style="padding:3px 10px;">${esc(p.name)}</span>`);
+        }
+      }
+      document.getElementById("breadcrumb").innerHTML = bc.join("");
+
+      const tp = document.getElementById("target-pill");
+      if (S.mode === "all") tp.textContent = `Broadcast ALL (${(S.tree?.agents || []).length})`;
+      else tp.textContent = S.selectedAgents.size ? [...S.selectedAgents].map((x) => "@" + x).join(" + ") : "اختار Agent من الشجرة";
+
+      const gb = document.getElementById("guard-banner");
+      if (S.pendingGuard) {
+        gb.style.display = "flex";
+        gb.className = "warn-box";
+        const opts = (S.pendingGuard.fallbackOptions || []).slice(0, 4);
+        gb.innerHTML = `
+          <div style="font-size:12px;font-weight:600;">⚠️ ${esc(S.pendingGuard.sensitivity?.warningAr || "Privacy Guard active")}</div>
+          <div class="group">
+            ${opts.map((o) => `<button class="pill ${o.recommended ? "active" : ""}" onclick="escalate('${esc(o.id)}')">${o.recommended ? "🟢" : "🟡"} ${esc(o.name)} (${esc(o.quotaState)})</button>`).join("")}
+            <button class="pill" onclick="S.pendingGuard=null;render();">✕ إلغاء</button>
+          </div>
+        `;
+      } else {
+        gb.style.display = "none";
+        gb.innerHTML = "";
+      }
+    }
+
+    function renderFeed() {
+      document.getElementById("feed").innerHTML = S.feed.slice(0, 4).map((x) => `<div class="feed-item">${esc(x)}</div>`).join("");
+    }
+
+    function render() {
+      renderMetaAndControls();
+      renderTree();
+      renderFeed();
+    }
+
+    function pulseTargets(targets) {
+      S.firingIds = new Set();
+      for (const inst of S.tree?.instances || []) {
+        for (const p of inst.projects || []) {
+          for (const a of p.agents || []) {
+            if (targets.includes(a.id)) {
+              S.openInstances.add(inst.id);
+              S.openProjects.add(p.id);
+              S.firingIds.add(inst.id);
+              S.firingIds.add(p.id);
+              S.firingIds.add(a.id);
+            }
+          }
+        }
+      }
+      render();
+      setTimeout(() => { S.firingIds.clear(); render(); }, 1800);
+    }
+
+    async function sendCommand() {
+      const input = document.getElementById("cmd-input");
+      const prompt = input.value.trim();
+      if (!prompt) return;
+      try {
+        const res = await api("/api/super-view/command", {
+          method: "POST",
+          body: JSON.stringify({
+            prompt,
+            mode: S.mode,
+            selectedAgents: [...S.selectedAgents],
+            allowExternalAi: document.getElementById("chk-cfai").checked,
+          }),
+        });
+        if (res.needsHandover) {
+          S.pendingGuard = { ...res, prompt };
+          render();
+          return;
+        }
+        S.pendingGuard = null;
+        input.value = "";
+        S.feed.unshift(`[${res.engine}] ${res.summary || "Dispatched"} -> ${(res.targets || []).map((t) => "@" + t).join(", ")}`);
+        pulseTargets(res.targets || []);
+      } catch (e) {
+        S.feed.unshift("خطأ توجيه: " + e.message);
+        renderFeed();
+      }
+    }
+
+    async function escalate(agentId) {
+      const prompt = S.pendingGuard?.prompt || "";
+      if (!prompt) return;
+      try {
+        const res = await api("/api/super-view/escalate", {
+          method: "POST",
+          body: JSON.stringify({ agentId, prompt }),
+        });
+        S.pendingGuard = null;
+        document.getElementById("cmd-input").value = "";
+        S.feed.unshift(`✅ Handover -> @${agentId} (0 bytes sent to Cloudflare): ${res.entry?.id || "queued"}`);
+        pulseTargets([agentId]);
+      } catch (e) {
+        S.feed.unshift("خطأ التسليم: " + e.message);
+        renderFeed();
+      }
+    }
+
+    document.getElementById("tok-save").onclick = () => {
+      const v = document.getElementById("tok-in").value.trim();
+      if (!v) return;
+      localStorage.setItem("mizan_ac_token", v);
+      loadSuperView();
+    };
+    document.getElementById("btn-focus").onclick = () => { S.focusMode = !S.focusMode; render(); };
+    document.getElementById("btn-refresh").onclick = () => loadSuperView();
+    document.getElementById("btn-reset-tree").onclick = () => { S.openInstances.clear(); S.openProjects.clear(); render(); };
+    document.getElementById("mode-single").onclick = () => { S.mode = "single"; render(); };
+    document.getElementById("mode-group").onclick = () => { S.mode = "group"; render(); };
+    document.getElementById("mode-all").onclick = () => { S.mode = "all"; render(); };
+    document.getElementById("btn-send").onclick = () => sendCommand();
+    document.getElementById("cmd-input").addEventListener("keydown", (e) => { if (e.key === "Enter") sendCommand(); });
+
+    loadSuperView();
+  </script>
+</body>
+</html>

@@ -4,7 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { chunkMarkdown, maybeBlendVectorHits, normalizeArabic } from "./index.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const currentRoot = process.env.BRAIN_ROOT || path.resolve(__dirname, "..");
@@ -12,6 +14,37 @@ const hasLiveFixtures =
   fs.existsSync(path.join(currentRoot, "LESSONS.md")) &&
   fs.existsSync(path.join(currentRoot, "ops", "FLEET-STATUS.json")) &&
   fs.existsSync(path.join(currentRoot, "knowledge", "MOBILE-PLAYBOOK.md"));
+
+function startMcpClient(envOverrides) {
+  const proc = spawn(process.execPath, [path.join(__dirname, "index.mjs")], {
+    stdio: ["pipe", "pipe", "inherit"],
+    env: { ...process.env, ...envOverrides },
+  });
+  const rl = readline.createInterface({ input: proc.stdout });
+  const pending = new Map();
+  let nextId = 1;
+  rl.on("line", (line) => {
+    const msg = JSON.parse(line);
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve } = pending.get(msg.id);
+      pending.delete(msg.id);
+      resolve(msg);
+    }
+  });
+  function call(method, params = {}) {
+    const id = nextId++;
+    return new Promise((resolve) => {
+      pending.set(id, { resolve });
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+  }
+  async function close() {
+    rl.close();
+    proc.kill();
+    await new Promise((r) => proc.once("exit", r)).catch(() => {});
+  }
+  return { call, close };
+}
 
 let tempRoot = null;
 let targetRoot = currentRoot;
@@ -45,59 +78,211 @@ if (!hasLiveFixtures) {
   targetRoot = tempRoot;
 }
 
-const proc = spawn(process.execPath, [path.join(__dirname, "index.mjs")], {
-  stdio: ["pipe", "pipe", "inherit"],
-  env: { ...process.env, BRAIN_ROOT: targetRoot },
-});
+const tempShared = fs.mkdtempSync(path.join(os.tmpdir(), "mizan-hub-shared-"));
+const tempFeatureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mizan-hub-feat-"));
+const liveTestDb = path.join(tempFeatureRoot, "live-test.sqlite");
+const featDb = path.join(tempFeatureRoot, "feat-cache.sqlite");
 
-const rl = readline.createInterface({ input: proc.stdout });
-const pending = new Map();
-let nextId = 1;
+fs.mkdirSync(path.join(tempShared, "inventory"), { recursive: true });
+fs.writeFileSync(
+  path.join(tempShared, "CATALOG.md"),
+  "# Shared Components\n## DotNet\n- dotnet-worker-kit: reusable background worker harness\n",
+  "utf8",
+);
+fs.writeFileSync(
+  path.join(tempShared, "inventory", "TOOLS.md"),
+  "# Tools\n\n## Demo Workspace (1)\n\n- `fixture-audit-tool` py, 42, 2026-12-03: Deterministic fixture inventory scanner for selftest.\n",
+  "utf8",
+);
 
-rl.on("line", (line) => {
-  const msg = JSON.parse(line);
-  if (msg.id && pending.has(msg.id)) {
-    const { resolve } = pending.get(msg.id);
-    pending.delete(msg.id);
-    resolve(msg);
-  }
-});
-
-function call(method, params = {}) {
-  const id = nextId++;
-  return new Promise((resolve) => {
-    pending.set(id, { resolve });
-    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
-  });
-}
+// Build isolated feature-test Brain root
+fs.mkdirSync(path.join(tempFeatureRoot, "ops"), { recursive: true });
+fs.mkdirSync(path.join(tempFeatureRoot, "knowledge", "nested"), { recursive: true });
+fs.mkdirSync(path.join(tempFeatureRoot, "knowledge", "brand"), { recursive: true });
+fs.mkdirSync(path.join(tempFeatureRoot, "knowledge", "funding"), { recursive: true });
+fs.writeFileSync(
+  path.join(tempFeatureRoot, "LESSONS.md"),
+  "# Lessons\n- [tool] Deterministic fixture active lesson. (2026-12-05)\n",
+  "utf8",
+);
+fs.writeFileSync(
+  path.join(tempFeatureRoot, "ops", "FLEET-STATUS.json"),
+  JSON.stringify({ agents: [] }),
+  "utf8",
+);
+fs.writeFileSync(
+  path.join(tempFeatureRoot, "knowledge", "nested", "sub.md"),
+  [
+    "# Nested Playbook",
+    "",
+    "## Table Section",
+    "| ID | Description | Status |",
+    "|---|---|---|",
+    "| `nexus-table-probe` | Non-bullet table cell retrieval | Active |",
+    "",
+    "## Narrative Section",
+    "This standalone paragraph verifies non-bullet retrieval across nested markdown chunks.",
+    "",
+    "## Arabic Section",
+    "إدارة المشاريع الهندسية وتأسيس شركة تقنية متقدمة.",
+    "",
+    "## Long Section",
+    Array.from({ length: 90 }, (_, i) => `word${i}`).join(" "),
+  ].join("\n"),
+  "utf8",
+);
+fs.writeFileSync(
+  path.join(tempFeatureRoot, "knowledge", "brand", "secret-brand.md"),
+  "# Brand\nConfidential brandonlyprobe campaign notes.\n",
+  "utf8",
+);
+fs.writeFileSync(
+  path.join(tempFeatureRoot, "knowledge", "funding", "secret-funding.md"),
+  "# Funding\nConfidential fundingonlyprobe grant notes.\n",
+  "utf8",
+);
 
 try {
-  const init = await call("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "selftest", version: "1.0" } });
-  assert.equal(init.result.serverInfo.name, "brain-v2-hub-mcp");
+  // 1. Existing baseline checks + MCP 2.0 server/discover
+  const client1 = startMcpClient({
+    BRAIN_ROOT: targetRoot,
+    BRAIN_SHARED_COMPONENTS_DIR: tempShared,
+    MIZAN_HUB_DB_PATH: liveTestDb,
+  });
+  let lData;
+  let cData;
+  let tData;
+  let oData;
+  try {
+    const disc = await client1.call("server/discover");
+    assert.equal(disc.result.protocolVersion, "2026-07-28");
+    assert.equal(disc.result.stateless, true);
 
-  const list = await call("tools/list");
-  assert.equal(list.result.tools.length, 4, "Expected strictly 4 MCP tools");
+    const init = await client1.call("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "selftest", version: "1.0" } });
+    assert.equal(init.result.serverInfo.name, "brain-v2-hub-mcp");
 
-  const lRes = await call("tools/call", { name: "brain_search_lessons", arguments: { query: "powershell git commit", limit: 3 } });
-  const lData = JSON.parse(lRes.result.content[0].text);
-  assert.ok(lData.count >= 1, "Expected at least 1 lesson hit");
+    const list = await client1.call("tools/list");
+    assert.equal(list.result.tools.length, 4, "Expected strictly 4 MCP tools");
 
-  const kbRes = await call("tools/call", { name: "brain_search_lessons", arguments: { query: "adb wireless debugging", limit: 5 } });
-  const kbData = JSON.parse(kbRes.result.content[0].text);
-  assert.ok(kbData.hits.some((h) => String(h.source).startsWith("kb:")), "Expected FTS5 hit from knowledge/ playbooks");
+    const lRes = await client1.call("tools/call", { name: "brain_search_lessons", arguments: { query: "powershell git commit", limit: 3 } });
+    lData = JSON.parse(lRes.result.content[0].text);
+    assert.ok(lData.count >= 1, "Expected at least 1 lesson hit");
 
-  const cRes = await call("tools/call", { name: "brain_search_components", arguments: { query: "dotnet", limit: 3 } });
-  const cData = JSON.parse(cRes.result.content[0].text);
-  assert.ok(Array.isArray(cData.hits), "Expected hits array from components search");
+    const kbRes = await client1.call("tools/call", { name: "brain_search_lessons", arguments: { query: "adb wireless debugging", limit: 5 } });
+    const kbData = JSON.parse(kbRes.result.content[0].text);
+    assert.ok(kbData.hits.some((h) => String(h.source).startsWith("kb:")), "Expected FTS5 hit from knowledge/ playbooks");
 
-  const oRes = await call("tools/call", { name: "brain_get_ops_state", arguments: {} });
-  const oData = JSON.parse(oRes.result.content[0].text);
-  assert.equal(oData.fleetQuotas.length, 5, "Expected 5 fleet agents in ops state");
+    const cRes = await client1.call("tools/call", { name: "brain_search_components", arguments: { query: "dotnet", limit: 3 } });
+    cData = JSON.parse(cRes.result.content[0].text);
+    assert.ok(Array.isArray(cData.hits) && cData.count >= 1, "Expected hits from CATALOG.md components search");
 
-  console.log(`hub-mcp selftest PASSED (4 tools, lessons_hits=${lData.count}, comp_hits=${cData.count}, fleet=${oData.fleetQuotas.length})`);
+    const tRes = await client1.call("tools/call", { name: "brain_search_components", arguments: { query: "fixture-audit-tool", limit: 3 } });
+    tData = JSON.parse(tRes.result.content[0].text);
+    assert.ok(
+      tData.count >= 1 && tData.hits.some((h) => h.section === "tools/Demo Workspace (1)" && h.entry.includes("fixture-audit-tool")),
+      "Expected FTS5 hit from inventory/TOOLS.md under tools/<heading>",
+    );
+
+    const oRes = await client1.call("tools/call", { name: "brain_get_ops_state", arguments: {} });
+    oData = JSON.parse(oRes.result.content[0].text);
+    assert.equal(oData.fleetQuotas.length, 5, "Expected 5 fleet agents in ops state");
+  } finally {
+    await client1.close();
+  }
+
+  // 2. Recursive knowledge/, table/paragraph retrieval, Arabic normalization, and disk cache build #1
+  const feat1 = startMcpClient({
+    BRAIN_ROOT: tempFeatureRoot,
+    BRAIN_SHARED_COMPONENTS_DIR: tempShared,
+    MIZAN_HUB_DB_PATH: featDb,
+  });
+  try {
+    await feat1.call("initialize", { protocolVersion: "2024-11-05", capabilities: {} });
+
+    const tableRes = await feat1.call("tools/call", { name: "brain_search_lessons", arguments: { query: "nexus-table-probe", limit: 3 } });
+    const tableData = JSON.parse(tableRes.result.content[0].text);
+    assert.ok(tableData.hits.some((h) => h.source === "kb:nested/sub" && h.body.includes("nexus-table-probe")), "Expected recursive nested table retrieval");
+    assert.ok(!tableData.hits.some((h) => h.body.includes("|---|---|")), "Expected table separator rows skipped");
+
+    const paraRes = await feat1.call("tools/call", { name: "brain_search_lessons", arguments: { query: "standalone paragraph non-bullet", limit: 3 } });
+    const paraData = JSON.parse(paraRes.result.content[0].text);
+    assert.ok(paraData.hits.some((h) => h.source === "kb:nested/sub" && h.tag === "Narrative Section"), "Expected non-bullet paragraph retrieval");
+
+    const ar1 = await feat1.call("tools/call", { name: "brain_search_lessons", arguments: { query: "اداره", limit: 3 } });
+    const ar1Data = JSON.parse(ar1.result.content[0].text);
+    assert.ok(ar1Data.hits.some((h) => h.body.includes("إدارة")), "Expected اداره to match إدارة while preserving authentic body");
+
+    const ar2 = await feat1.call("tools/call", { name: "brain_search_lessons", arguments: { query: "شركه", limit: 3 } });
+    const ar2Data = JSON.parse(ar2.result.content[0].text);
+    assert.ok(ar2Data.hits.some((h) => h.body.includes("شركة")), "Expected شركه to match شركة while preserving authentic body");
+  } finally {
+    await feat1.close();
+  }
+
+  // Inspect build_count == 1 after cold build
+  const checkDb1 = new DatabaseSync(featDb);
+  const bc1 = checkDb1.prepare("SELECT v FROM meta WHERE k = 'build_count'").get();
+  checkDb1.close();
+  assert.equal(bc1?.v, "1", "Expected initial build_count=1 in disk SQLite cache");
+
+  // 3. Second startup must hit disk SQLite cache and skip rebuild (build_count remains 1)
+  const feat2 = startMcpClient({
+    BRAIN_ROOT: tempFeatureRoot,
+    BRAIN_SHARED_COMPONENTS_DIR: tempShared,
+    MIZAN_HUB_DB_PATH: featDb,
+    MIZAN_VECTOR_PROVIDER: "unknown_offline_provider",
+  });
+  try {
+    await feat2.call("initialize", { protocolVersion: "2024-11-05", capabilities: {} });
+    const cachedRes = await feat2.call("tools/call", { name: "brain_search_lessons", arguments: { query: "اداره شركه", limit: 3 } });
+    const cachedData = JSON.parse(cachedRes.result.content[0].text);
+    assert.ok(cachedData.count >= 1 && cachedData.hits.some((h) => h.body.includes("إدارة")), "Expected warm cache + unknown vector provider fallback to FTS5");
+  } finally {
+    await feat2.close();
+  }
+
+  const checkDb2 = new DatabaseSync(featDb);
+  const bc2 = checkDb2.prepare("SELECT v FROM meta WHERE k = 'build_count'").get();
+  checkDb2.close();
+  assert.equal(bc2?.v, "1", "Expected second startup to skip rebuild (build_count stays 1)");
+
+  // 4. MIZAN_PUBLIC_ONLY=1 skips knowledge/brand/ and knowledge/funding/
+  const pubClient = startMcpClient({
+    BRAIN_ROOT: tempFeatureRoot,
+    BRAIN_SHARED_COMPONENTS_DIR: tempShared,
+    MIZAN_HUB_MEMORY: "1",
+    MIZAN_PUBLIC_ONLY: "1",
+  });
+  try {
+    await pubClient.call("initialize", { protocolVersion: "2024-11-05", capabilities: {} });
+    const bRes = await pubClient.call("tools/call", { name: "brain_search_lessons", arguments: { query: "brandonlyprobe", limit: 3 } });
+    const fRes = await pubClient.call("tools/call", { name: "brain_search_lessons", arguments: { query: "fundingonlyprobe", limit: 3 } });
+    assert.equal(JSON.parse(bRes.result.content[0].text).count, 0, "Expected MIZAN_PUBLIC_ONLY=1 to skip knowledge/brand/");
+    assert.equal(JSON.parse(fRes.result.content[0].text).count, 0, "Expected MIZAN_PUBLIC_ONLY=1 to skip knowledge/funding/");
+  } finally {
+    await pubClient.close();
+  }
+
+  // 5. Unit checks: normalizeArabic, chunkMarkdown <= 600 chars, pluggable vector fallback
+  assert.equal(normalizeArabic("إدارة شركة أُخرى مَقامْ"), "اداره شركه اخري مقام");
+  const chunks = chunkMarkdown(fs.readFileSync(path.join(tempFeatureRoot, "knowledge", "nested", "sub.md"), "utf8"));
+  assert.ok(chunks.length >= 4 && chunks.every((c) => c.body.length <= 600), "Expected all markdown chunks <= 600 chars");
+
+  const sampleHits = [{ source: "active", tag: "tool", body: "sample fts hit", rank: -1.5 }];
+  const fbUnknown = await maybeBlendVectorHits(sampleHits, "sample", 5, { provider: "nonexistent" });
+  assert.deepEqual(fbUnknown, sampleHits);
+  const fbOffline = await maybeBlendVectorHits(sampleHits, "sample", 5, {
+    provider: "qdrant",
+    endpoint: "http://127.0.0.1:1/unreachable",
+    timeoutMs: 150,
+  });
+  assert.deepEqual(fbOffline, sampleHits);
+
+  console.log(`hub-mcp selftest PASSED (4 tools, lessons_hits=${lData.count}, comp_hits=${cData.count}, tool_hits=${tData.count}, fleet=${oData.fleetQuotas.length}, cache_skip=ok, arabic=ok, vec_fallback=ok)`);
 } finally {
-  proc.kill();
   if (tempRoot) {
     try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch {}
   }
+  try { fs.rmSync(tempShared, { recursive: true, force: true }); } catch {}
+  try { fs.rmSync(tempFeatureRoot, { recursive: true, force: true }); } catch {}
 }

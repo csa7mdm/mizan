@@ -35,7 +35,7 @@
     return `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
         <div>
-          <strong style="font-size:15px">${isAr ? "عرض متوازي للوكلاء (Multi-Pane Tiling)" : "Multi-Pane Tiling — Live Agent Panes"}</strong>
+          <strong style="font-size:15px">${isAr ? "عرض متوازي للوكلاء (Multi-Pane Tiling)" : "Multi-Pane Tiling: Live Agent Panes"}</strong>
           <span class="badge b-blue" style="margin-inline-start:6px">${tiles.length} / 4 ${isAr ? "نشط" : "Panes"}</span>
         </div>
         <div style="display:flex;gap:6px">
