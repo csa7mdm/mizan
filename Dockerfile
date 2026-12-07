@@ -1,5 +1,5 @@
 # Mizan OSS / Enterprise Air-Gapped Container (Node 24 Zero-Dep)
-FROM node:24-alpine
+FROM node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54
 
 RUN apk add --no-cache git \
     && addgroup -S mizan \
