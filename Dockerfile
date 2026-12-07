@@ -5,6 +5,8 @@ RUN apk add --no-cache git \
     && addgroup -S mizan \
     && adduser -S -G mizan mizan
 
+LABEL io.modelcontextprotocol.server.name="io.github.csa7mdm/mizan"
+
 WORKDIR /app
 
 COPY package.json LICENSE README.md bootstrap.sh ./

@@ -1,6 +1,6 @@
 {
   "name": "mizan-os",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Local-first multi-agent coding control plane, zero-dep Node 24 SQLite FTS5 Hub MCP, and fail-closed Ed25519 signed knowledge feeds.",
   "type": "module",
   "license": "MIT",
@@ -69,7 +69,8 @@
     "Dockerfile",
     "docker-compose.yml",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "server.json"
   ],
   "bin": {
     "mizan": "bin/mizan.mjs",
@@ -89,5 +90,6 @@
   "homepage": "https://github.com/csa7mdm/mizan#readme",
   "bugs": {
     "url": "https://github.com/csa7mdm/mizan/issues"
-  }
+  },
+  "mcpName": "io.github.csa7mdm/mizan"
 }
