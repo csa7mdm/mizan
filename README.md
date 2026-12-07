@@ -18,6 +18,8 @@
     <img src="https://img.shields.io/badge/MCP-4--Tool%20stdio%20FTS5-d4a853?style=flat-square" alt="4-Tool stdio MCP" />
     <img src="https://img.shields.io/badge/Security-DNS%20Rebind%20%2B%20CSRF%20%2B%20Bearer-ef4444?style=flat-square" alt="Security Hardened" />
     <img src="https://img.shields.io/badge/Audit%20Cost-0%20LLM%20Tokens-a855f7?style=flat-square&logoColor=white" alt="0 LLM Tokens" />
+        <a href="https://github.com/csa7mdm/mizan/pkgs/container/mizan"><img src="https://img.shields.io/badge/Docker-GHCR%2066.7%20MB%20Alpine-2496ed?style=flat-square&logo=docker&logoColor=white" alt="GHCR Docker 66.7 MB" /></a>
+    <img src="https://img.shields.io/badge/QA%20Squad-64%2F64%20PASS%20(28%2F28%20OWASP)-10b981?style=flat-square" alt="64/64 QA Pass" />
     <a href="https://glama.ai/mcp/servers/csa7mdm/mizan"><img src="https://glama.ai/mcp/servers/csa7mdm/mizan/badges/score.svg" alt="Mizan MCP server on Glama" height="20" /></a>
   </p>
 
@@ -29,6 +31,18 @@
     <a href="docs/wiki/01-Architecture-and-5-Agent-Fleet.md">Full Wiki (8 Guides)</a>
   </p>
 </div>
+
+## Try v1.4.0 in 10 Seconds (Zero-Dep Docker or npx)
+
+```bash
+# Option 1: Hardened 66.7 MB non-root Alpine container (GHCR)
+docker run -d -p 127.0.0.1:4321:4321 -v mizan-data:/data ghcr.io/csa7mdm/mizan:1.4.0
+
+# Option 2: Zero-dep Node 24 CLI
+npx mizan-os@latest start
+```
+
+**What is new in v1.4.0:** 60s single-use QR pairing + Offline RFC 6238 TOTP 2FA, Mizan Super-View (`/super`) + Zero-PII guard, 1-click Server-Side Demo Mode (`Alt+D` / `/api/state?demo=1`), Hub-MCP SQLite FTS5 disk cache (`27ms`) + Arabic normalizer, and 6-Pillar QA (`64/64 PASS`, `1,514 RPS` `/api/state`, `28/28` OWASP fuzz).
 
 ---
 
