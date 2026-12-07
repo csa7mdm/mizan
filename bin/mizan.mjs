@@ -14,6 +14,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { launchKernelIfNeeded } from "../ops/kernel-plugin.mjs";
+import { emitMizanEvent } from "../ops/usage-core.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -59,6 +61,25 @@ function resolveBrainEnv(extra = {}) {
   return env;
 }
 
+function resolveRepoFlagArgs(args) {
+  const out = [...args];
+  const callerCwd = process.cwd();
+  for (let i = 0; i < out.length; i++) {
+    if (out[i] === "--repo" && out[i + 1] && !path.isAbsolute(out[i + 1])) {
+      out[i + 1] = path.resolve(callerCwd, out[i + 1]);
+    }
+  }
+  return out;
+}
+
+function resolvePositionalRepoArg(args, index = 0) {
+  const out = [...args];
+  if (out[index] && !out[index].startsWith("-") && !path.isAbsolute(out[index])) {
+    out[index] = path.resolve(process.cwd(), out[index]);
+  }
+  return out;
+}
+
 function runNode(relScript, args = [], extraEnv = {}) {
   const res = spawnSync(process.execPath, [path.join(ROOT, relScript), ...args], {
     stdio: "inherit",
@@ -74,6 +95,11 @@ if (cmd === "start") {
   if (pIdx >= 0 && rest[pIdx + 1]) {
     extra.BRAIN_AC_PORT = String(rest[pIdx + 1]);
   }
+  const resolved = resolveBrainEnv(extra);
+  const kernelRes = await launchKernelIfNeeded(resolved.BRAIN_ROOT || ROOT);
+  if (kernelRes.installed) {
+    console.log(`[mizan] ai-os kernel plugin: ${kernelRes.status}${kernelRes.pid ? ` (pid ${kernelRes.pid})` : ""}`);
+  }
   process.exit(runNode("action-center/server.mjs", [], extra));
 } else if (cmd === "connect") {
   process.exit(runNode("hub-mcp/connect.mjs", rest));
@@ -84,31 +110,217 @@ if (cmd === "start") {
   process.exit(runNode("ops/feed-sync.mjs", args));
 } else if (cmd === "distill") {
   process.exit(runNode("ops/distill-lesson.mjs", rest));
-} else if (cmd === "optimize") {
-  process.exit(runNode("ops/system-optimizer.mjs", rest));
+} else if (cmd === "route") {
+  process.exit(runNode("ops/route-task.mjs", rest));
+} else if (cmd === "update-router") {
+  process.exit(runNode("ops/update-router-intel.mjs", rest));
+} else if (cmd === "quota") {
+  process.exit(runNode("ops/quota-meter.mjs", rest));
+} else if (cmd === "breaker") {
+  process.exit(runNode("ops/circuit-breaker.mjs", rest));
+} else if (cmd === "log-milestone") {
+  process.exit(runNode("ops/emit-build-log.mjs", resolveRepoFlagArgs(rest)));
+} else if (cmd === "install-pack") {
+  process.exit(runNode("ops/install-pack.mjs", resolvePositionalRepoArg(rest, 0)));
+} else if (cmd === "agents") {
+  const mapped = rest[0] === "recommend" ? resolvePositionalRepoArg(rest, 1) : rest;
+  process.exit(runNode("ops/install-pack.mjs", mapped.length ? mapped : ["list"]));
 } else if (cmd === "prepare") {
-  process.exit(runNode("ops/prepare-workspace.mjs", rest));
-} else if (cmd === "switchboard") {
-  process.exit(runNode("ops/switchboard.mjs", rest));
+  process.exit(runNode("ops/prepare-workspace.mjs", resolvePositionalRepoArg(rest, 0)));
+} else if (cmd === "storage") {
+  const mapped = (rest[0] === "audit" || rest[0] === "plan") ? resolvePositionalRepoArg(rest, 1) : rest;
+  process.exit(runNode("ops/storage.mjs", mapped));
+} else if (cmd === "extract") {
+  const mapped = [...rest];
+  const callerCwd = process.cwd();
+  for (let i = 0; i < mapped.length; i++) {
+    if (mapped[i] === "--input" && mapped[i + 1] && !path.isAbsolute(mapped[i + 1])) {
+      mapped[i + 1] = path.resolve(callerCwd, mapped[i + 1]);
+    }
+  }
+  process.exit(runNode("ops/extract.mjs", mapped));
+} else if (cmd === "plan" || cmd === "dag") {
+  const dagCrate = path.join(ROOT, "crates", "mizan-dag");
+  const binName = process.platform === "win32" ? "mizan-dag.exe" : "mizan-dag";
+  const dagBin = path.join(dagCrate, "target", "release", binName);
+  if (!fs.existsSync(dagBin)) {
+    const build = spawnSync("cargo", ["build", "--release", "--manifest-path", path.join(dagCrate, "Cargo.toml")], {
+      stdio: "inherit",
+      cwd: ROOT,
+      env: resolveBrainEnv(),
+    });
+    if ((build.status ?? 1) !== 0) process.exit(build.status ?? 1);
+  }
+  const callerCwd = process.cwd();
+  const mapped = [...rest];
+  if (mapped[0] && !mapped[0].startsWith("-") && !path.isAbsolute(mapped[0])) {
+    mapped[0] = path.resolve(callerCwd, mapped[0]);
+  }
+  if (!mapped.includes("--log")) {
+    mapped.push("--log", path.join(ROOT, "benchmarks", "dag-telemetry.jsonl"));
+  }
+  const res = spawnSync(dagBin, mapped, { stdio: "inherit", cwd: ROOT, env: resolveBrainEnv() });
+  process.exit(res.status ?? 0);
+} else if (cmd === "verify") {
+  const started = Date.now();
+  const callerCwd = process.cwd();
+  const env = resolveBrainEnv();
+  const forwardArgs = [];
+  let repoTarget = cliRootOverride || callerCwd;
+  let forceStandalone = false;
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i];
+    if (tok === "--standalone") {
+      forceStandalone = true;
+    } else if (!tok.startsWith("-") && i === 0) {
+      repoTarget = path.isAbsolute(tok) ? tok : path.resolve(callerCwd, tok);
+    } else {
+      forwardArgs.push(tok);
+    }
+  }
+  const mode = forwardArgs.includes("--fast") ? "fast" : "full";
+  const repoVerify = path.join(repoTarget, "ops", "verify.mjs");
+  const standaloneVerify =
+    env.MIZAN_VERIFY_CLI || "E:\\workspace\\shared-components\\scripts\\mizan-verify\\cli.mjs";
+  let scriptPath = "";
+  let spawnArgs = [];
+  if (!forceStandalone && fs.existsSync(repoVerify)) {
+    scriptPath = repoVerify;
+    spawnArgs = forwardArgs;
+  } else if (fs.existsSync(standaloneVerify)) {
+    scriptPath = standaloneVerify;
+    spawnArgs = ["--root", repoTarget, ...forwardArgs];
+  } else {
+    console.error(`[mizan verify] Neither ${repoVerify} nor ${standaloneVerify} found.`);
+    process.exit(2);
+  }
+  const res = spawnSync(process.execPath, [scriptPath, ...spawnArgs], {
+    stdio: "inherit",
+    cwd: repoTarget,
+    env,
+  });
+  const code = res.status ?? 1;
+  try {
+    const brainRoot = env.BRAIN_ROOT || ROOT;
+    emitMizanEvent(
+      {
+        tool: "mizan-verify",
+        event: `verify_${mode}`,
+        latencyMs: Date.now() - started,
+        ok: code === 0,
+        meta: {
+          repo: path.basename(repoTarget),
+          runner: scriptPath === repoVerify ? "repo-local" : "standalone",
+          mode,
+          exitCode: code,
+        },
+      },
+      path.join(brainRoot, "benchmarks", "verify-telemetry.jsonl")
+    );
+  } catch {}
+  process.exit(code);
+} else if (cmd === "init" || cmd === "sync") {
+  process.exit(runNode("ops/init-sync.mjs", [cmd, ...resolvePositionalRepoArg(rest, 0)]));
+} else if (cmd === "update") {
+  process.exit(runNode("ops/mizan-update.mjs", rest));
+} else if (cmd === "qa") {
+  process.exit(runNode("action-center/testing-squad.mjs", rest));
+} else if (cmd === "performance") {
+  const pyBin = process.platform === "win32" ? "python" : "python3";
+  const mapped = [...rest];
+  const callerCwd = process.cwd();
+  for (let i = 0; i < mapped.length; i++) {
+    if (mapped[i] === "--tasks" && mapped[i + 1] && !path.isAbsolute(mapped[i + 1])) {
+      mapped[i + 1] = path.resolve(callerCwd, mapped[i + 1]);
+    }
+  }
+  const pyRes = spawnSync(pyBin, [path.join(ROOT, "ops", "performance-sim.py"), ...mapped], {
+    stdio: "inherit",
+    cwd: ROOT,
+    env: resolveBrainEnv(),
+  });
+  process.exit(pyRes.status ?? 1);
 } else if (cmd === "test") {
-  for (const s of ["hub-mcp/selftest.mjs", "ops/distill-selftest.mjs", "ops/ui-state-guard.mjs", "action-center/mcp-selftest.mjs"]) {
-    const code = runNode(s);
+  const nodeSuites = [
+    ["hub-mcp/selftest.mjs"],
+    ["ops/paths-selftest.mjs"],
+    ["ops/backup-audit.mjs", "selftest"],
+    ["ops/distill-selftest.mjs"],
+    ["ops/kernel-selftest.mjs"],
+    ["ops/core-upgrades-selftest.mjs"],
+    ["ops/router-selftest.mjs"],
+    ["ops/switchboard-selftest.mjs"],
+    ["ops/system-optimizer-selftest.mjs"],
+    ["ops/prepare-workspace-selftest.mjs"],
+    ["ops/init-sync-selftest.mjs"],
+    ["ops/lint-hygiene.mjs", "--selftest"],
+    ["ops/viz-render.mjs", "--selftest"],
+    ["ops/qr-totp.mjs", "--selftest"],
+    ["ops/lesson-distill-trigger.mjs", "--selftest"],
+    ["ops/mizan-update.mjs", "--selftest"],
+    ["06-VENTURE-OS/packs/product-vibe-engineer/selftest.mjs"],
+    ["action-center/mcp-selftest.mjs"],
+  ];
+  const nodeTestFiles = [
+    "ops/session-hook-selftest.mjs",
+    "ops/session-hook.test.mjs",
+    "ops/waves-1-2-selftest.mjs",
+  ].filter((f) => fs.existsSync(path.join(ROOT, f)));
+  for (const [script, ...sArgs] of nodeSuites) {
+    if (!fs.existsSync(path.join(ROOT, script))) continue;
+    const code = runNode(script, sArgs);
     if (code !== 0) process.exit(code);
+  }
+  if (nodeTestFiles.length) {
+    const tRes = spawnSync(process.execPath, ["--test", ...nodeTestFiles], { stdio: "inherit", cwd: ROOT, env: resolveBrainEnv() });
+    if ((tRes.status ?? 1) !== 0) process.exit(tRes.status ?? 1);
+  }
+  const setupCheck = path.join(ROOT, "ops", "setup-check.py");
+  if (fs.existsSync(setupCheck)) {
+    const pyBin = process.platform === "win32" ? "python" : "python3";
+    const pyRes = spawnSync(pyBin, [setupCheck, "selftest"], { stdio: "inherit", cwd: ROOT, env: resolveBrainEnv() });
+    if ((pyRes.status ?? 1) !== 0) process.exit(pyRes.status ?? 1);
+  }
+  const perfSim = path.join(ROOT, "ops", "performance-sim.py");
+  if (fs.existsSync(perfSim)) {
+    const pyBin = process.platform === "win32" ? "python" : "python3";
+    const pRes = spawnSync(pyBin, [perfSim, "--selftest"], { stdio: "inherit", cwd: ROOT, env: resolveBrainEnv() });
+    if ((pRes.status ?? 1) !== 0) process.exit(pRes.status ?? 1);
+  }
+  const secretsTest = path.join(ROOT, "ops", "secrets-selftest.ps1");
+  if (process.platform === "win32" && fs.existsSync(secretsTest)) {
+    const psRes = spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", secretsTest], {
+      stdio: "inherit",
+      cwd: ROOT,
+      env: resolveBrainEnv(),
+    });
+    if ((psRes.status ?? 1) !== 0) process.exit(psRes.status ?? 1);
   }
   process.exit(0);
 } else {
   console.log(
-    "Mizan — Local-First Multi-Agent Control Plane (Zero-Dep Node 24)\n\n" +
+    "Mizan - Local-First Multi-Agent Control Plane (Zero-Dep Node 24)\n\n" +
       "Commands:\n" +
       "  mizan start                Start hardened Action Center (127.0.0.1:4321)\n" +
       "  mizan mcp                  Run zero-dep stdio SQLite FTS5 Hub MCP server\n" +
       "  mizan connect [--dry-run]  Auto-wire hub-mcp into Claude Code, OpenCode, Codex, Cursor\n" +
-      "  mizan optimize [flags]     Audit agent token prefixes, grade CLAUDE.md (A-F), show impact\n" +
-      "  mizan prepare <path>       Sniff workspace deps & emit lean MCP/skill toolbox\n" +
-      "  mizan switchboard [flags]  Reversibly toggle MCP servers & sync skills\n" +
+      "  mizan init <repo> [--force] Scaffold ops/, _scratch/, _archive/ & .gitignore block\n" +
+      "  mizan sync <repo>          Idempotently sync <!-- MIZAN:START/END --> in AGENTS.md & CLAUDE.md\n" +
+      "  mizan verify [repo] [--fast|--full] Run repo ops/verify.mjs or standalone mizan-verify + mizan.event.v1\n" +
+      "  mizan update [--channel stable|lab] [--check] Check/backup/verify Mizan releases (Blue-Green + SHA-256)\n" +
+      "  mizan qa [--report <file>] [--json] Run isolated 6-pillar Testing Squad (Playwright E2E, RTL, WCAG, Stress, OWASP Fuzz)\n" +
+      "  mizan performance [--tasks dag.json] Run 0-token Rust mizan-dag + 0/1 Knapsack Diamond planner\n" +
       "  mizan sync-feed [--source] Sync Ed25519-signed community lessons into knowledge/community/\n" +
       "  mizan distill [flags]      Run Fail-Closed Privacy Distiller (--preview/--sign/--verify/--scan-md)\n" +
-      "  mizan test                 Run all isolated selftests + static UI state guard\n"
+      "  mizan breaker [flags]      Hard Circuit Breaker (--record-failure/--reset/--status)\n" +
+      "  mizan log-milestone [args] Emit isolated build-log fact to repo + social-hub inbox\n" +
+      "  mizan agents [list|recommend <repo>]  Browse or auto-recommend specialized agents/packs\n" +
+      "  mizan prepare <repo>       Generate .mizan/toolbox.json with domains, MCPs & agent packs\n" +
+      "  mizan storage [status|audit|plan] <path>  Zero-token local Rust storage audit & cleanup planner\n" +
+      "  mizan extract [status|clean|chunk|align]  Zero-token local Rust grounding, chunking & alignment\n" +
+      "  mizan plan <tasks.json> [--runs 5000]     Zero-token Rust DAG scheduler, lock simulator & honesty gate\n" +
+      "  mizan install-pack <repo> <pack>  Install a modular agent pack (e.g. product-vibe-engineer)\n" +
+      "  mizan test                 Run all isolated selftests\n"
   );
   process.exit(0);
 }

@@ -35,7 +35,7 @@
     return `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <strong style="font-size:15px">${isAr ? "منضدة المهام الموحّدة (Linear Workbench)" : "Linear Workbench — Cross-Project Tasks"}</strong>
+          <strong style="font-size:15px">${isAr ? "منضدة المهام الموحّدة (Linear Workbench)" : "Linear Workbench: Cross-Project Tasks"}</strong>
           <span class="badge b-blue">${rows.length} ${isAr ? "مهمة" : "tasks"}</span>
           <select onchange="window.WB_STATUS_FILTER=this.value;render()">
             <option value="open" ${filter === "open" ? "selected" : ""}>${isAr ? "المفتوحة فقط" : "Open Only"}</option>

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Mizan Governor — Deterministic Coarse-Grained Capability Router (ops/route-task.mjs)
+ * Mizan Governor: Deterministic Coarse-Grained Capability Router (ops/route-task.mjs)
  * Zero external dependencies, zero LLM tokens for routing.
  *
  * Selects the best available agent for a capability by combining:
@@ -14,6 +14,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolvePlugin } from "./paths.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_BRAIN_ROOT = process.env.BRAIN_ROOT ? path.resolve(process.env.BRAIN_ROOT) : path.resolve(__dirname, "..");
@@ -26,7 +27,44 @@ function readJson(p, fb) {
   }
 }
 
-export function selectRoute({ capability, brainRoot = DEFAULT_BRAIN_ROOT, cwd = null } = {}) {
+function checkOllamaAvailable() {
+  try {
+    execFileSync("ollama", ["--version"], { encoding: "utf8", windowsHide: true, timeout: 1500, stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function buildHandoffProfile(selectedAgent, effort, capability) {
+  if (selectedAgent === "ollama-local" || effort === "low") {
+    return {
+      receiverTier: "mechanical",
+      effort: "low",
+      style: "explicit-recipe",
+      maxWords: 350,
+      rule: "Provide exact numbered steps, file:line excerpts, and expected I/O; zero ambiguity.",
+    };
+  }
+  if (effort === "high" || selectedAgent === "antigravity" || capability === "security-audit") {
+    return {
+      receiverTier: "lead",
+      effort,
+      style: "pointers-only",
+      maxWords: 150,
+      rule: "Send STATUS/VERDICT first line, file:line pointers, and exact metrics only; zero narration.",
+    };
+  }
+  return {
+    receiverTier: "worker",
+    effort: effort || "medium",
+    style: "scope-lock",
+    maxWords: 250,
+    rule: "Send Scope Lock file list, acceptance criteria, and exact verify command.",
+  };
+}
+
+export function selectRoute({ capability, brainRoot = DEFAULT_BRAIN_ROOT, cwd = null, ollamaAvailable = null } = {}) {
   const opsDir = path.join(brainRoot, "ops");
   const router = readJson(path.join(opsDir, "CAPABILITY-ROUTER.json"), { capabilities: {} });
   const fleet = readJson(path.join(opsDir, "FLEET-STATUS.json"), { agents: [] });
@@ -57,7 +95,8 @@ export function selectRoute({ capability, brainRoot = DEFAULT_BRAIN_ROOT, cwd = 
   }
 
   const quotaMap = Object.fromEntries((fleet.agents || []).map((a) => [a.id, a.quotaState || "green"]));
-  const candidates = [cap.primary, ...(cap.fallbackChain || [])].filter(Boolean);
+  // Plugin workers (ops/plugins.json) fail open to their fallback when disabled, removed or missing their exe.
+  const candidates = [...new Set([cap.primary, ...(cap.fallbackChain || [])].filter(Boolean).map((id) => resolvePlugin(id, { brainRoot }).use))];
 
   // Pick first green agent; if none green, pick first yellow-conserve; never dispatch to red-exhausted
   let selected = null;
@@ -65,7 +104,19 @@ export function selectRoute({ capability, brainRoot = DEFAULT_BRAIN_ROOT, cwd = 
   let fellBack = false;
   const skippedAgents = [];
 
+  let ollamaOk = null;
   for (const agentId of candidates) {
+    if (agentId === "ollama-local") {
+      if (ollamaOk === null) ollamaOk = typeof ollamaAvailable === "boolean" ? ollamaAvailable : checkOllamaAvailable();
+      if (!ollamaOk) {
+        skippedAgents.push({ agentId, quotaState: "offline" });
+        continue;
+      }
+      selected = agentId;
+      selectedQuota = "local-free";
+      fellBack = agentId !== cap.primary;
+      break;
+    }
     const q = quotaMap[agentId] || "green";
     if (q === "green") {
       selected = agentId;
@@ -97,6 +148,7 @@ export function selectRoute({ capability, brainRoot = DEFAULT_BRAIN_ROOT, cwd = 
     };
   }
 
+  const recommendedEffort = cap.recommendedEffort || (capKey === "boilerplate-docs" || capKey === "surgical-edit" || capKey === "local-mechanical" ? "low" : "medium");
   return {
     ok: true,
     capability: capKey,
@@ -106,8 +158,11 @@ export function selectRoute({ capability, brainRoot = DEFAULT_BRAIN_ROOT, cwd = 
     fellBack,
     skippedAgents,
     cliRunner: cap.cliMap?.[selected] || null,
-    costTier: selected === "opencode" ? "$0" : cap.costTier,
-    requiresVerifyGate: selected === "opencode" || Boolean(cap.requiresVerifyGate),
+    localModel: selected === "ollama-local" ? cap.localModel || "qwen2.5-coder:7b" : null,
+    recommendedEffort,
+    handoffProfile: buildHandoffProfile(selected, recommendedEffort, capKey),
+    costTier: selected === "ollama-local" ? "$0-local" : selected === "opencode" ? "$0" : cap.costTier,
+    requiresVerifyGate: selected === "opencode" || selected === "ollama-local" || Boolean(cap.requiresVerifyGate),
     localStats: cap.localStats || {},
     externalSignal: cap.externalSignal || {},
   };
@@ -154,7 +209,7 @@ if (isMain) {
     console.log(
       "Mizan Capability Router (0-Token Governor)\n" +
         "Usage:\n" +
-        "  node ops/route-task.mjs --capability <deep-refactor|verify-diff|boilerplate-docs|browser-media|surgical-edit> [--cwd <repo>]"
+        "  node ops/route-task.mjs --capability <deep-refactor|verify-diff|boilerplate-docs|browser-media|surgical-edit|local-mechanical> [--cwd <repo>]"
     );
     process.exit(0);
   }

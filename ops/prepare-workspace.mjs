@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Mizan Workspace Preparer (`mizan prepare`) — Zero-Token Dynamic Context & MCP Selector.
+ * Mizan Workspace Preparer (`mizan prepare`) - Zero-Token Dynamic Context & MCP Selector.
  * Zero external dependencies (Node 24 built-ins only).
  *
  * Inspects a project directory (+ optional first prompt + optional cross-session signal)
@@ -11,6 +11,7 @@
  * Usage:
  *   node ops/prepare-workspace.mjs <projectPath> [--prompt "<text>"] [--signal <mcp1,mcp2>]
  */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +22,7 @@ const BRAIN_ROOT = path.resolve(__dirname, "..");
 const KNOWLEDGE_DIR = path.join(BRAIN_ROOT, "knowledge");
 const SKILLS_DIR = path.join(BRAIN_ROOT, "03-PERSONALIZED-SKILLS");
 const SHARED_DIR = resolveComponent("shared-components", { envVar: "BRAIN_SHARED_COMPONENTS_DIR", brainRoot: BRAIN_ROOT });
+const AGENTS_DIR = resolveComponent("agents", { envVar: "BRAIN_AGENTS_DIR", brainRoot: BRAIN_ROOT });
 
 function exists(p) {
   try { return fs.existsSync(p); } catch { return false; }
@@ -45,6 +47,38 @@ function ensureGitExclude(projectRoot, entry = ".mizan/") {
   const current = exists(excludePath) ? fs.readFileSync(excludePath, "utf8") : "";
   if (current.split(/\r?\n/).some((l) => l.trim() === entry)) return false;
   fs.appendFileSync(excludePath, (current.endsWith("\n") || !current ? "" : "\n") + entry + "\n", "utf8");
+  return true;
+}
+
+const TRUSTED_EXFAT_ROOTS = [/^e:\\workspace\\[^\\]+$/i, /^e:\\brain\\personal\\[^\\]+$/i];
+
+export function ensureExfatSafeDirectory(projectRoot, { trustExfat = false } = {}) {
+  const resolved = path.resolve(projectRoot);
+  if (!/^e:\\/i.test(resolved)) return false;
+  if (!trustExfat && !TRUSTED_EXFAT_ROOTS.some((re) => re.test(resolved))) return false;
+  if (!exists(path.join(resolved, ".git"))) return false;
+  const normalized = resolved.replace(/\\/g, "/").replace(/^e:/i, (m) => m.toUpperCase());
+  if (!normalized || normalized === "*") return false;
+  let existing = [];
+  try {
+    const out = execFileSync("git", ["config", "--global", "--get-all", "safe.directory"], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    existing = out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  } catch {}
+  const targetLower = normalized.toLowerCase();
+  if (existing.some((entry) => entry.replace(/\\/g, "/").toLowerCase() === targetLower)) {
+    return false;
+  }
+  execFileSync("git", ["config", "--global", "--add", "safe.directory", normalized], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 2000,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
   return true;
 }
 
@@ -80,9 +114,11 @@ export function detectDomains(projectRoot, promptText = "") {
   if (lowerEntries.some((e) => e.startsWith("playwright.config")) || /\b(playwright|e2e|browser)\b/.test(text)) domains.add("playwright");
   if (lowerEntries.some((e) => e.startsWith("wrangler.")) || /\b(cloudflare|worker|wrangler|d1|r2)\b/.test(text)) domains.add("cloudflare");
   if (lowerEntries.includes("android") || lowerEntries.some((e) => e.startsWith("capacitor.config")) || /\b(android|adb|apk|gradle|mobile)\b/.test(text)) domains.add("android");
+  if (name.includes("safy") || /\bsafy\b/.test(text)) domains.add("safy");
   if (/\b(social|publish|linkedin|medium|dev\.to|youtube|x thread|analytics|content)\b/.test(text)) domains.add("social");
   if (/\b(figma|canva|mobbin|design|mockup|ui redesign)\b/.test(text)) domains.add("design");
   if (/\b(graph|call graph|dead code|cyclomatic|architecture map)\b/.test(text)) domains.add("codegraph");
+  if (/\b(storage|disk|space|cleanup|exfat|ntfs|duplicate|reclaim|workstation)\b/.test(text)) domains.add("storage");
 
   return { domains: [...domains].sort(), detectedPackages: [...new Set(detectedPackages)] };
 }
@@ -133,6 +169,7 @@ export function prepareWorkspace(projectPath, { prompt = "", brainRoot = BRAIN_R
 
   const knowledgeMap = {
     android: ["android.md", "MOBILE-PLAYBOOK.md"],
+    safy: ["safy.md"],
     social: ["social-publishing.md"],
     supabase: ["supabase.md"],
     playwright: ["BROWSER-PLAYBOOK.md"],
@@ -147,6 +184,7 @@ export function prepareWorkspace(projectPath, { prompt = "", brainRoot = BRAIN_R
 
   const skillMap = {
     dotnet: ["dotnet"],
+    safy: ["optimize"],
     social: ["my-voice"],
     playwright: ["browser-lean"],
     design: ["archify"],
@@ -167,6 +205,7 @@ export function prepareWorkspace(projectPath, { prompt = "", brainRoot = BRAIN_R
   }
   if (domains.includes("supabase")) cliTools.push({ name: "supabase-cli", cmd: "supabase status | db diff" });
   if (domains.includes("cloudflare")) cliTools.push({ name: "cf-wrangler", cmd: "wrangler dev | cf deploy" });
+  if (domains.includes("storage")) cliTools.push({ name: "mizan-storage", cmd: `node "${path.join(brainRoot, "bin", "mizan.mjs")}" storage audit "${root}" --json` });
 
   const recommendedMcps = new Set(["mizan-brain-hub", "ai-os"]);
   if (domains.includes("supabase")) recommendedMcps.add("supabase_mcp");
@@ -175,6 +214,30 @@ export function prepareWorkspace(projectPath, { prompt = "", brainRoot = BRAIN_R
   if (domains.includes("design")) { recommendedMcps.add("figma"); recommendedMcps.add("mobbin"); }
   if (domains.includes("codegraph")) recommendedMcps.add("CodeGraphContext");
   for (const m of signaledMcps) recommendedMcps.add(m);
+
+  // Auto-match specialized packs & agents from the registered `agents` pool (0 LLM tokens)
+  const recommendedPacks = [];
+  const recommendedAgents = [];
+  if (AGENTS_DIR) {
+    const reg = readJsonSafe(path.join(AGENTS_DIR, "REGISTRY.json"));
+    if (reg) {
+      for (const p of reg.packs || []) {
+        if ((p.domains || []).some((d) => d === "*" || domains.includes(d))) {
+          recommendedPacks.push({
+            id: p.id,
+            tier: p.tier,
+            installCmd: `node "${path.join(brainRoot, "bin", "mizan.mjs")}" install-pack "${root}" ${p.id}`,
+            description: p.description,
+          });
+        }
+      }
+      for (const a of reg.agents || []) {
+        if ((a.domains || []).some((d) => d === "*" || domains.includes(d))) {
+          recommendedAgents.push({ id: a.id, tier: a.tier, path: path.join(AGENTS_DIR, a.path) });
+        }
+      }
+    }
+  }
 
   const toolbox = {
     schema: "mizan.toolbox.v1",
@@ -189,18 +252,27 @@ export function prepareWorkspace(projectPath, { prompt = "", brainRoot = BRAIN_R
     domainSkills,
     cliTools,
     sharedComponents: pickCatalogMatches(domains),
+    recommendedPacks,
+    recommendedAgents,
+    handoffProfiles: {
+      lead: { maxWords: 150, style: "pointers-only", rule: "STATUS/VERDICT first + file:line + numbers only" },
+      worker: { maxWords: 250, style: "scope-lock", rule: "Scope Lock file list + acceptance criteria + verify cmd" },
+      mechanical: { maxWords: 350, style: "explicit-recipe", rule: "Exact numbered steps + excerpts + I/O; zero ambiguity" },
+    },
     note: "Generated at 0 LLM tokens. Read only the listed files you need; do not mount unused global MCPs.",
   };
 
   let toolboxPath = null;
   let gitExcluded = false;
+  let safeDirectoryAdded = false;
   if (writeToolbox) {
     toolboxPath = path.join(root, ".mizan", "toolbox.json");
     writeJsonAtomic(toolboxPath, toolbox);
     gitExcluded = ensureGitExclude(root, ".mizan/");
+    safeDirectoryAdded = ensureExfatSafeDirectory(root);
   }
 
-  return { toolbox, toolboxPath, gitExcluded };
+  return { toolbox, toolboxPath, gitExcluded, safeDirectoryAdded };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

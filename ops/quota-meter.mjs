@@ -19,6 +19,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isStructuredLimitEvent } from "./usage-core.mjs";
 import { defaultBrainRoot } from "./paths.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -26,13 +27,13 @@ const FIVE_H_MS = 5 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
 
-// Initial baseline expectations (automatically refined by observed limit hits in ops/QUOTA-STATS.json)
+// Initial baseline expectations (calibrated 2026-12-07 against live Claude Desktop & Codex UI; refined by verified limit hits)
 const DEFAULT_BASELINES = {
-  "claude-code": { cap5hWeightedTokens: 350000, cap5hTurns: 45, note: "Empirical baseline for capped Pro/Max 5h window" },
-  codex: { cap5hWeightedTokens: 400000, cap5hTurns: 40, note: "Empirical baseline; overridden by Codex rate_limits when present" },
-  antigravity: { cap5hWeightedTokens: 500000, cap5hTurns: 60, note: "Empirical baseline for 5h window (byte-estimated from transcripts)" },
-  opencode: { cap5hWeightedTokens: null, cap5hTurns: null, note: "Free tier ($0); no hard local cap tracked" },
-  cursor: { cap5hWeightedTokens: null, cap5hTurns: 25, note: "Entry plan (IDE-only, no local token log)" },
+  "claude-code": { cap5hWeightedTokens: 11100000, cap5hTurns: 400, cap7dWeightedTokens: 47000000, note: "Calibrated 2026-12-07 against Claude Desktop UI (8% 5h, 86% weekly)" },
+  codex: { cap5hWeightedTokens: 1516801, cap5hTurns: 166, cap7dWeightedTokens: 120000000, note: "Overridden by Codex official rate_limits when fresh" },
+  antigravity: { cap5hWeightedTokens: 35000000, cap5hTurns: 900, cap7dWeightedTokens: null, note: "Calibrated 2026-12-07 baseline for 5h window (byte-estimated from transcripts)" },
+  opencode: { cap5hWeightedTokens: null, cap5hTurns: null, cap7dWeightedTokens: null, note: "Free tier ($0); no hard local cap tracked" },
+  cursor: { cap5hWeightedTokens: null, cap5hTurns: 25, cap7dWeightedTokens: null, note: "Entry plan (IDE-only, no local token log)" },
 };
 
 function collectRecentFiles(rootDir, ext, maxAgeMs, maxDepth = 4) {
@@ -113,10 +114,10 @@ function scanClaude(now) {
           turns: 1,
         });
       }
-      if (/hit your.*limit|rate_limit_error|usage limit/i.test(line)) {
+      if (isStructuredLimitEvent(ev, "claude-code")) {
         if (!lastLimitHitAt || tsMs > lastLimitHitAt) {
           lastLimitHitAt = tsMs;
-          lastLimitMsg = "Detected limit message in Claude transcript";
+          lastLimitMsg = "Detected structured rate-limit event in Claude transcript";
         }
       }
     }
@@ -175,10 +176,10 @@ function scanCodex(now) {
           }
         }
       }
-      if (/hit your usage limit|rate_limit/i.test(line)) {
+      if (isStructuredLimitEvent(ev, "codex")) {
         if (!lastLimitHitAt || tsMs > lastLimitHitAt) {
           lastLimitHitAt = tsMs;
-          lastLimitMsg = "Detected usage limit in Codex session";
+          lastLimitMsg = "Detected structured rate-limit event in Codex session";
         }
       }
     }
@@ -190,6 +191,7 @@ function scanAntigravity(now) {
   const buckets = { h5: emptyBucket(), h24: emptyBucket(), d7: emptyBucket() };
   const root = path.join(os.homedir(), ".gemini", "antigravity", "brain");
   const files = collectRecentFiles(root, "transcript.jsonl", WEEK_MS, 4).slice(0, 60);
+  let exactRows = 0;
   for (const f of files) {
     let raw = "";
     try { raw = fs.readFileSync(f.path, "utf8"); } catch { continue; }
@@ -197,15 +199,30 @@ function scanAntigravity(now) {
     for (const line of lines) {
       let ev;
       try { ev = JSON.parse(line); } catch { continue; }
-      const tsMs = ev.timestamp ? Date.parse(ev.timestamp) : f.mtimeMs;
+      const tsRaw = ev.created_at || ev.timestamp;
+      const tsMs = tsRaw ? Date.parse(tsRaw) : f.mtimeMs;
       if (!Number.isFinite(tsMs)) continue;
-      if (ev.role === "model" || ev.type === "assistant" || ev.sender === "assistant" || ev.role === "assistant") {
+      const inTok = Number(ev.input_tokens || 0);
+      const cacheTok = Number(ev.cache_read_tokens || 0);
+      const outTok = Number(ev.output_tokens || 0);
+      if (inTok > 0 || cacheTok > 0 || outTok > 0) {
+        exactRows += 1;
+        addSample(buckets, tsMs, now, { input: inTok, cacheRead: cacheTok, output: outTok, turns: 1 });
+      } else if (ev.role === "model" || ev.type === "assistant" || ev.sender === "assistant" || ev.role === "assistant") {
         const estOut = Math.max(20, Math.round(line.length / 4));
         addSample(buckets, tsMs, now, { input: estOut * 2, output: estOut, turns: 1 });
       }
     }
   }
-  return { buckets, filesScanned: files.length, lastLimitHitAt: null, lastLimitMsg: null, officialRateLimits: null };
+  return {
+    buckets,
+    filesScanned: files.length,
+    exactRows,
+    telemetryQuality: exactRows > 0 ? "exact-transcript-tokens" : "estimated",
+    lastLimitHitAt: null,
+    lastLimitMsg: null,
+    officialRateLimits: null,
+  };
 }
 
 function scanOpenCodeFromActivity(brainRoot, now) {
@@ -304,14 +321,32 @@ export function computeZeroTokenQuotaReport({ brainRoot = defaultBrainRoot(), pe
     const activeLearned = stats.learnedCaps?.[id] || null;
     const cap5hTokens = activeLearned?.cap5hWeightedTokens ?? base.cap5hWeightedTokens;
     const cap5hTurns = activeLearned?.cap5hTurns ?? base.cap5hTurns;
+    const cap7dTokens = base.cap7dWeightedTokens ?? null;
+
+    const toEpochMs = (v) => {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n <= 0) return 0;
+      return n > 1e12 ? n : n * 1000;
+    };
+    const primaryResetMs = toEpochMs(data.officialRateLimits?.primaryResetsAt);
+    const secondaryResetMs = toEpochMs(data.officialRateLimits?.secondaryResetsAt);
+    const primaryFresh = data.officialRateLimits?.primaryUsedPct != null && (!primaryResetMs || primaryResetMs > now);
+    const secondaryFresh = data.officialRateLimits?.secondaryUsedPct != null && (!secondaryResetMs || secondaryResetMs > now);
 
     let capSource = activeLearned ? "learned-empirical" : cap5hTokens ? "baseline-estimate" : "unmetered";
     let usedPct5h = null;
-    if (data.officialRateLimits?.primaryUsedPct != null) {
+    if (primaryFresh) {
       usedPct5h = Math.round(Number(data.officialRateLimits.primaryUsedPct));
       capSource = "official-rate-limit";
     } else if (cap5hTokens && cap5hTokens > 0) {
       usedPct5h = Math.min(100, Math.round((data.buckets.h5.weightedTokens / cap5hTokens) * 100));
+    }
+
+    let usedPct7d = null;
+    if (secondaryFresh) {
+      usedPct7d = Math.round(Number(data.officialRateLimits.secondaryUsedPct));
+    } else if (cap7dTokens && cap7dTokens > 0) {
+      usedPct7d = Math.min(100, Math.round((data.buckets.d7.weightedTokens / cap7dTokens) * 100));
     }
 
     const resetMs = fleetEntry.resetAt ? Date.parse(fleetEntry.resetAt) : 0;
@@ -320,11 +355,12 @@ export function computeZeroTokenQuotaReport({ brainRoot = defaultBrainRoot(), pe
       usedPct5h = 100;
     }
 
+    const maxPressure = Math.max(usedPct5h ?? -1, usedPct7d ?? -1);
     let computedState = fleetEntry.quotaState || "green";
     if (inActiveCooldown) computedState = "red-exhausted";
-    else if (usedPct5h != null) {
-      if (usedPct5h >= 95) computedState = "red-exhausted";
-      else if (usedPct5h >= 70) computedState = "yellow-conserve";
+    else if (maxPressure >= 0) {
+      if (maxPressure >= 95) computedState = "red-exhausted";
+      else if (maxPressure >= 70) computedState = "yellow-conserve";
       else computedState = "green";
     }
 
@@ -332,12 +368,15 @@ export function computeZeroTokenQuotaReport({ brainRoot = defaultBrainRoot(), pe
       id,
       state: computedState,
       fleetState: fleetEntry.quotaState || "green",
-      resetAt: inActiveCooldown ? fleetEntry.resetAt : (data.officialRateLimits?.primaryResetsAt || ""),
+      resetAt: inActiveCooldown ? fleetEntry.resetAt : (primaryFresh ? data.officialRateLimits?.primaryResetsAt : ""),
       capSource,
       expectedCap5hWeightedTokens: cap5hTokens,
       expectedCap5hTurns: cap5hTurns,
+      expectedCap7dWeightedTokens: cap7dTokens,
       usedPct5h,
       remainingPct5h: usedPct5h != null ? Math.max(0, 100 - usedPct5h) : null,
+      usedPct7d,
+      remainingPct7d: usedPct7d != null ? Math.max(0, 100 - usedPct7d) : null,
       h5: data.buckets.h5,
       h24: data.buckets.h24,
       d7: data.buckets.d7,

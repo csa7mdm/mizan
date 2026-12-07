@@ -1,0 +1,35 @@
+{
+  "version": "1.0",
+  "sourceBranch": "lab/rnd",
+  "policy": "All R&D features land in lab/rnd first. Only explicitly listed publicGraduation candidates may be cherry-picked to public OSS repos after secret and personal-path scanning.",
+  "publicGraduationCandidates": [
+    {
+      "path": "ops/super-view-core.mjs",
+      "reason": "Generic zero-dep Zen spatial tree builder, Zero-PII Cloudflare Workers AI guard, fleet fallback picker, and Mizan MCP takeover contract."
+    },
+    {
+      "path": "action-center/super.html",
+      "reason": "Calm collapsed-by-default SVG spatial tree UI with single/group/broadcast command dock and privacy handover UI."
+    },
+    {
+      "path": "ops/cf-tunnel-setup.mjs",
+      "reason": "Generic Cloudflare Tunnel + Cloudflare Access Gmail SSO template generator (no hardcoded domains or tokens)."
+    },
+    {
+      "path": "ops/tests/super-view-mcp.test.mjs",
+      "reason": "Deterministic unit and integration tests for Super-View, Zero-PII Guard, and MCP Takeover."
+    }
+  ],
+  "privateRndOnly": [
+    "ops/FLEET-STATUS.json",
+    "ops/.ac-token",
+    "ops/CLOUDFLARE-TUNNEL.local.json",
+    "knowledge/research/*",
+    "ops/social-hub/*"
+  ],
+  "promotionChecklist": [
+    "Run node --test ops/tests/super-view-mcp.test.mjs (must exit 0)",
+    "Run node action-center/mcp-selftest.mjs (must exit 0)",
+    "Scan diff for personal domains, emails, Tailscale IPs, and tokens before exporting to public repo"
+  ]
+}

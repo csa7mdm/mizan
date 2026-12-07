@@ -231,14 +231,21 @@ async function testRemoteMcpEndpoint() {
     });
     assert.equal(badOrigin.status, 403, "Unknown Origin must be blocked with 403");
 
-    // Tunnel & ChatGPT / Claude Mobile CORS preflight
-    const cfPreflight = await rawHttpRequest({
+    // Wildcard trycloudflare.com MUST be blocked (P2 hardening); explicit BRAIN_AC_ALLOWED_HOSTS + ChatGPT Origin succeeds
+    const wildcardBlocked = await rawHttpRequest({
       port,
       method: "OPTIONS",
       headers: { Host: "random-tunnel.trycloudflare.com", Origin: "https://chatgpt.com" },
     });
-    assert.equal(cfPreflight.status, 204, "Cloudflare Tunnel + ChatGPT Origin preflight should succeed");
-    assert.equal(cfPreflight.headers["access-control-allow-origin"], "https://chatgpt.com");
+    assert.equal(wildcardBlocked.status, 403, "Wildcard *.trycloudflare.com must be blocked unless explicitly allowlisted");
+
+    const explicitPreflight = await rawHttpRequest({
+      port,
+      method: "OPTIONS",
+      headers: { Host: "brain.example.com", Origin: "https://chatgpt.com" },
+    });
+    assert.equal(explicitPreflight.status, 204, "Explicit allowlisted Host + ChatGPT Origin preflight should succeed");
+    assert.equal(explicitPreflight.headers["access-control-allow-origin"], "https://chatgpt.com");
 
     const tsPreflight = await rawHttpRequest({
       port,
@@ -283,6 +290,11 @@ async function testRemoteMcpEndpoint() {
     const toolNames = list.json.result.tools.map((t) => t.name);
     assert.deepEqual(toolNames, [
       "brain_fleet_status",
+      "mizan_takeover",
+      "mizan_fleet_tree",
+      "mizan_command_agent",
+      "mizan_broadcast",
+      "mizan_escalate_ai",
       "brain_list_decisions",
       "brain_resolve_decision",
       "brain_send_directive",
@@ -553,7 +565,9 @@ async function testPerProjectBoardAndArena() {
 
     const inp = await rawHttpRequest({ port, method: "POST", reqPath: "/api/missions/input", headers, body: { id: "CC-99", project: "Safy", text: "Focus on unit tests" } });
     assert.equal(inp.status, 200);
-    assert.equal(inp.json.delivery, "directive");
+    assert.equal(inp.json.delivery, "queued-resume");
+    assert.equal(inp.json.reply?.status, "queued");
+    assert.ok(String(inp.json.lensUrl || "").startsWith("http://"), "Should return Live Lens fallback URL");
 
     // 3. Arena Quota Guard blocks red-exhausted Claude by default
     const blockedArena = await rawHttpRequest({
@@ -679,6 +693,18 @@ async function testPerProjectBoardAndArena() {
         path.join(opsDir, "PERSONAS.json"),
         JSON.stringify({ personas: [{ id: "tester", name: "Tester", preferredAgent: "opencode", cliRunner: "mock-echo", promptPrefix: "Test" }] }, null, 2)
       );
+      // Fail-closed UX-015 containment guard: unregistered projectPath must be rejected with 400
+      const blockedLaunch = await rawHttpRequest({
+        port,
+        method: "POST",
+        reqPath: "/api/missions/launch",
+        headers,
+        body: { project: "TempRepo", projectPath: tmpRepo, goal: "Check worktree", personaIds: ["tester"], useWorktree: true },
+      });
+      assert.equal(blockedLaunch.status, 400, "Unregistered projectPath must fail closed with 400");
+
+      // Register TempRepo in active-projects.md, then worktree launch succeeds
+      fs.appendFileSync(path.join(tmpBrain, "active-projects.md"), `\n| TempRepo | \`${tmpRepo}\` | Node | Test |\n`);
       const wtLaunch = await rawHttpRequest({
         port,
         method: "POST",
@@ -785,8 +811,9 @@ async function testAutoDiscovery() {
     assert.equal(stateRes.status, 200);
     const safyNode = stateRes.json.hierarchy.find((h) => h.project === "Safy Platform");
     assert.equal(safyNode.sessions.length, 2, "Expected both Antigravity and Claude Code sessions auto-discovered under Safy Platform");
-    assert.equal(stateRes.json.needsAttention.length, 2, "Expected both waiting_input sessions in needsAttention");
-    assert.ok(stateRes.json.needsAttention.some((a) => a.id === "AGY-abcd1234" && a.status === "waiting_input" && Array.isArray(a.quickActions) && a.quickActions.includes("Proceed")));
+    assert.ok(safyNode.sessions.some((s) => s.id === "AGY-abcd1234" && s.status === "waiting_input"), "Expected Antigravity session discovered under Safy Platform");
+    assert.equal(stateRes.json.needsAttention.length, 1, "Expected only non-Antigravity waiting_input session in needsAttention (commit 81dff39 suppresses passive AGY false alerts)");
+    assert.ok(!stateRes.json.needsAttention.some((a) => a.id === "AGY-abcd1234"), "Passive Antigravity waiting_input should be suppressed from needsAttention");
     assert.ok(stateRes.json.needsAttention.some((a) => a.id === "CC-cc998877" && a.status === "waiting_input" && Array.isArray(a.quickActions) && a.quickActions.includes("Approve & Proceed")));
   } finally {
     proc.kill();

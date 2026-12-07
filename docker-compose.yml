@@ -1,14 +1,29 @@
 services:
   mizan-control-plane:
     build: .
+    image: ghcr.io/csa7mdm/mizan:latest
     container_name: mizan-control-plane
     restart: unless-stopped
     ports:
       - "127.0.0.1:4321:4321"
     environment:
-      - BRAIN_ROOT=/data/brain
+      - NODE_ENV=production
+      - MIZAN_BRAIN_ROOT=/data
+      - BRAIN_ROOT=/data
       - BRAIN_AC_PORT=4321
+      - BRAIN_AC_HOST=0.0.0.0
     volumes:
-      - ./data:/data/brain
+      # Named persistent volume by default. If upgrading from an older host bind mount
+      # (e.g. ./:/data), set MIZAN_DATA_SOURCE=./ or copy ops/ + LESSONS.md into the volume first.
+      - ${MIZAN_DATA_SOURCE:-mizan-data}:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4321/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     # Air-gapped enterprise mode: uncomment to disable outbound network access
     # network_mode: "none"
+
+volumes:
+  mizan-data:

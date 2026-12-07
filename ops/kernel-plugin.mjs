@@ -21,7 +21,7 @@ const DEFAULT_BACKOFF_MS = [5000, 15000, 60000, 300000];
 const FLEET_HEADERS = {
   antigravity: [
     "<!-- brain-v2:identity:antigravity -->",
-    "> **Fleet Identity:** You are **Antigravity (`agy`)** — Lead Coordinator, Browser QA, MCP Ops, and Workflow Runner.",
+    "> **Fleet Identity:** You are **Antigravity (`agy`)**: Lead Coordinator, Browser QA, MCP Ops, and Workflow Runner.",
     "> **Peer Agents (4):** Claude Code (deep multi-file/`--worktree`), Codex (independent review/tests), OpenCode Free Tier (`$0` boilerplate, verify-gated), Cursor Entry Plan (tight quota: surgical IDE edits only).",
     "> **Live Ops State:** `~/.claude/brain/ops/FLEET-STATUS.json` | `~/.claude/brain/MODEL-REGISTRY.json` | `~/.claude/brain/active-projects.md` | `~/.claude/brain/ops/DECISIONS.md`",
     "",
@@ -29,7 +29,7 @@ const FLEET_HEADERS = {
   ].join("\n"),
   codex: [
     "<!-- brain-v2:identity:codex -->",
-    "> **Fleet Identity:** You are **Codex CLI / App** — Independent Second-Opinion Reviewer, Diff Auditor, and Edge-Case Unit Test Generator.",
+    "> **Fleet Identity:** You are **Codex CLI / App**: Independent Second-Opinion Reviewer, Diff Auditor, and Edge-Case Unit Test Generator.",
     "> **Peer Agents (4):** Antigravity (Lead/Browser/MCP), Claude Code (deep multi-file/`--worktree`), OpenCode Free Tier (`$0` boilerplate, verify-gated), Cursor Entry Plan (tight quota: surgical IDE edits only).",
     "> **Live Ops State:** `~/.claude/brain/ops/FLEET-STATUS.json` | `~/.claude/brain/MODEL-REGISTRY.json` | `~/.claude/brain/active-projects.md` | `~/.claude/brain/ops/DECISIONS.md`",
     "",
@@ -37,7 +37,7 @@ const FLEET_HEADERS = {
   ].join("\n"),
   opencode: [
     "<!-- brain-v2:identity:opencode -->",
-    "> **Fleet Identity:** You are **OpenCode (Free Tier)** — `$0` Offload Worker for boilerplate, templates, mocks, docs, and mechanical refactors. Every output MUST pass deterministic local checks (`typecheck`/`lint`/`tests`) before merge. Never own security/RLS architecture solo.",
+    "> **Fleet Identity:** You are **OpenCode (Free Tier)**: `$0` Offload Worker for boilerplate, templates, mocks, docs, and mechanical refactors. Every output MUST pass deterministic local checks (`typecheck`/`lint`/`tests`) before merge. Never own security/RLS architecture solo.",
     "> **Peer Agents (4):** Antigravity (Lead/Browser/MCP), Claude Code (deep multi-file/`--worktree`), Codex (independent review/tests), Cursor Entry Plan (tight quota: surgical IDE edits only).",
     "> **Live Ops State:** `~/.claude/brain/ops/FLEET-STATUS.json` | `~/.claude/brain/MODEL-REGISTRY.json` | `~/.claude/brain/active-projects.md` | `~/.claude/brain/ops/DECISIONS.md`",
     "",
@@ -65,7 +65,7 @@ export function loadAiOsPluginConfig(brainRoot) {
   }
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(pluginsPath, "utf8"));
+    parsed = JSON.parse(fs.readFileSync(pluginsPath, "utf8").replace(/^\uFEFF/, ""));
   } catch (err) {
     return { installed: false, configured: false, exe: null, url: DEFAULT_URL, reason: `invalid plugins.json: ${err.message}` };
   }

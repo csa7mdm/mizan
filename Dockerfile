@@ -1,25 +1,35 @@
 # Mizan OSS / Enterprise Air-Gapped Container (Node 24 Zero-Dep)
 FROM node:24-alpine
 
-RUN apk add --no-cache git
+RUN apk add --no-cache git \
+    && addgroup -S mizan \
+    && adduser -S -G mizan mizan
+
 WORKDIR /app
 
-COPY package.json ./
+COPY package.json LICENSE README.md bootstrap.sh ./
 COPY bin/ ./bin/
 COPY action-center/ ./action-center/
 COPY hub-mcp/ ./hub-mcp/
-COPY ops/distill-lesson.mjs ops/feed-sync.mjs ops/session-hook.mjs ops/POLICY.example.json ./ops/
+COPY ops/*.mjs ops/POLICY.example.json ops/UI-FEATURES.json ./ops/
 COPY feed/ ./feed/
-COPY knowledge/ ./knowledge/
+COPY knowledge/BROWSER-PLAYBOOK.md knowledge/MOBILE-PLAYBOOK.md knowledge/TOKEN-OPTIMAL-PLAYBOOK.md ./knowledge/
 
 ENV NODE_ENV=production \
-    BRAIN_ROOT=/data/brain \
-    BRAIN_AC_PORT=4321
+    MIZAN_BRAIN_ROOT=/data \
+    BRAIN_ROOT=/data \
+    BRAIN_AC_PORT=4321 \
+    BRAIN_AC_HOST=0.0.0.0
 
-RUN mkdir -p /data/brain/ops && chown -R node:node /app /data/brain
-USER node
+RUN mkdir -p /data/ops /data/benchmarks /data/_scratch \
+    && chown -R mizan:mizan /app /data
+
+USER mizan
 
 EXPOSE 4321
-VOLUME ["/data/brain"]
+VOLUME ["/data"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:4321/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
 CMD ["node", "action-center/server.mjs"]

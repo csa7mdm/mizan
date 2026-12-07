@@ -3,6 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0D0F14" />
+  <link rel="manifest" href="/manifest.json" />
   <title>Mizan: Aperture Control Plane</title>
   <style>
     :root {
@@ -179,7 +181,7 @@
 
     .arena-prompt-row { display: flex; gap: 8px; align-items: stretch; margin-bottom: 14px; }
     .arena-prompt-row textarea { flex: 1; min-height: 64px; resize: vertical; }
-    .arena-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+    .arena-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
     .arena-card {
       background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
       display: flex; flex-direction: column; min-height: 260px; overflow: hidden;
@@ -199,7 +201,7 @@
     }
 
     /* Mode 3: Fleet & Ops */
-    .ops-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 14px; }
+    .ops-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; margin-bottom: 14px; }
     .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
     @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
 
@@ -221,15 +223,131 @@
       padding: 10px; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px;
       max-height: 220px; overflow-y: auto; white-space: pre-wrap;
     }
+    /* Mission Runs panel */
+    #missionWrap { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 14px; }
+    #missionWrap .m-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
+    #missionGoal { flex: 1 1 320px; min-height: 52px; resize: vertical; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px; font: inherit; font-size: 13px; }
+    #missionWrap select { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px; max-width: 280px; font-size: 12px; }
+    #missionWrap button, #interveneDlg button { background: var(--surface-3); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer; font: inherit; font-size: 12px; }
+    #missionWrap button:hover, #interveneDlg button:hover { border-color: var(--gold); }
+    #missionWrap button:disabled { opacity: .5; cursor: default; }
+    .m-hint { font-size: 11px; color: var(--muted); }
+    .m-run { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 8px; }
+    .m-pills { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 4px 0; }
+    .m-pill { font-size: 11px; padding: 2px 10px; border-radius: 999px; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+    .m-pill.past { color: var(--green); border-color: var(--green); }
+    .m-pill.cur { color: #06101c; background: var(--blue); border-color: var(--blue); font-weight: 600; }
+    .m-pill.heal { background: var(--yellow); border-color: var(--yellow); }
+    .m-pill.ni { background: var(--red); border-color: var(--red); color: #fff; }
+    .m-pill.dead { background: var(--surface-3); color: var(--muted); }
+    .m-meta { font-size: 11.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+    .m-bar { width: 90px; height: 6px; background: var(--surface-3); border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; }
+    .m-bar > i { display: block; height: 100%; background: var(--green); }
+    .m-surface { display: flex; align-items: center; gap: 8px; font-size: 12.5px; min-width: 0; }
+    .m-surface > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .m-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted); }
+    .m-dot.run { background: var(--blue); } .m-dot.heal { background: var(--yellow); } .m-dot.ni { background: var(--red); }
+    .m-dot.ok { background: var(--green); } .m-dot.dead { background: var(--surface-3); }
+    .m-eta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0; }
+    .m-etabar { flex: 1 1 80px; max-width: 160px; height: 3px; background: var(--surface-3); border-radius: 2px; overflow: hidden; }
+    .m-etabar > i { display: block; height: 100%; width: 0; background: var(--green); }
+    .m-hist { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 6px; font-size: 12px; }
+    .m-hist summary { cursor: pointer; color: var(--muted); }
+    .m-hline { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 4px; }
+    .m-hline bdi { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .m-hline .m-hint { flex: none; }
+    /* Mission Box supersedes the legacy zen quick-dispatch bar */
+    body:has(#missionWrap) #zenQuickBar { display: none !important; }
+    .m-settings { position: relative; }
+    .m-settings > summary { list-style: none; cursor: pointer; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 12px; }
+    .m-settings > summary::-webkit-details-marker { display: none; }
+    .m-settings-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; width: min(240px, calc(100vw - 24px)); max-width: calc(100vw - 24px); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 12px 30px rgba(0,0,0,.45); box-sizing: border-box; }
+    html[dir="rtl"] .m-settings-menu { right: auto; left: 0; }
+    @media (max-width: 520px) {
+      .m-settings-menu { position: fixed; right: 12px; left: auto; top: 56px; width: min(260px, calc(100vw - 24px)); }
+      html[dir="rtl"] .m-settings-menu { right: auto; left: 12px; }
+    }
+    #otherProjectsWrap { margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 8px 12px; }
+    #otherProjectsWrap > summary { cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; }
+    #otherProjectsWrap[open] > summary { margin-bottom: 10px; color: var(--text); }
+    .m-det { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+    .m-det summary { cursor: pointer; }
+    #interveneDlg a, #intvReason a { color: #7dd3fc; text-decoration: underline; }
+    .m-det pre { white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; background: var(--surface-2); border-radius: 6px; padding: 6px; margin: 6px 0 0; }
+    .m-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+    .m-kpi { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+    .m-kpi b { display: block; font-size: 18px; }
+    .m-kpi span { font-size: 11px; color: var(--muted); }
+    #interveneDlg { background: var(--surface); color: var(--text); border: 1px solid var(--red); border-radius: 12px; max-width: 560px; width: 92vw; padding: 16px; }
+    #interveneDlg::backdrop { background: rgba(0,0,0,.6); }
+    #interveneDlg textarea { width: 100%; min-height: 60px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px; font: inherit; font-size: 12.5px; }
+    #interveneDlg .m-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    #interveneDlg pre { max-height: 200px; overflow: auto; background: #060a12; border: 1px solid var(--border); border-radius: 8px; padding: 8px; font-size: 11px; white-space: pre-wrap; }
+    /* Visual Channel Identity: Founder R&D Lab vs Public Demo (Zero Fork Drift) */
+    #channelRibbon {
+      height: 4px; width: 100%; position: sticky; top: 0; z-index: 60;
+      background: linear-gradient(90deg, #f59e0b 0%, #8b5cf6 55%, #ec4899 100%);
+      transition: background .2s ease;
+    }
+    html[data-channel="public-demo"] #channelRibbon {
+      background: linear-gradient(90deg, #10b981 0%, #06b6d4 100%);
+    }
+    html[data-channel="founder-lab"] .logo {
+      background: linear-gradient(135deg, #f59e0b, #8b5cf6);
+      color: #080d16;
+    }
+    html[data-channel="public-demo"] .logo {
+      background: linear-gradient(135deg, #10b981, #0ea5e9);
+      color: #06211c;
+    }
+    .channel-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
+      letter-spacing: .2px; vertical-align: middle; margin-inline-start: 6px;
+    }
+    html[data-channel="founder-lab"] .channel-pill {
+      background: rgba(245,158,11,.18); color: #fcd34d; border: 1px solid rgba(245,158,11,.45);
+    }
+    html[data-channel="public-demo"] .channel-pill {
+      background: rgba(16,185,129,.18); color: #6ee7b7; border: 1px solid rgba(16,185,129,.45);
+    }
+    #demoSafeBanner {
+      display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+      background: rgba(16,185,129,.11); border: 1px solid rgba(16,185,129,.35);
+      border-radius: 10px; padding: 7px 12px; margin-bottom: 12px; font-size: 12px; color: #a7f3d0;
+    }
+    html[data-channel="public-demo"] #demoSafeBanner { display: flex; }
+    #uiInspectorPanel {
+      display: none; background: rgba(245,158,11,.08); border: 1px dashed rgba(245,158,11,.55);
+      border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: 12px;
+    }
+    body.ui-debug-on #uiInspectorPanel { display: block; }
+    body.ui-debug-on [data-origin="public"] { outline: 1.5px dashed rgba(16,185,129,.75); outline-offset: 2px; }
+    body.ui-debug-on [data-origin="rnd"] { outline: 1.5px dashed rgba(245,158,11,.85); outline-offset: 2px; }
+    .insp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 8px; margin-top: 8px; }
+    .insp-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px;
+    }
+    .insp-meta { min-width: 0; }
+    .insp-meta b { display: block; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .insp-meta code { font-size: 10.5px; color: var(--muted); }
+    @media (max-width: 520px) {
+      #channelSwitchBtn { padding: 5px 8px; font-size: 11px; }
+    }
   </style>
 </head>
 <body>
+  <div id="channelRibbon" aria-hidden="true"></div>
   <div class="wrap">
-    <header>
+    <header data-origin="public">
       <div class="brand">
         <div class="logo">M</div>
         <div>
-          <h1 id="brandTitle">Mizan: Aperture Control Plane</h1>
+          <div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px">
+            <h1 id="brandTitle">Mizan: Aperture Control Plane</h1>
+            <span id="channelBadge" class="channel-pill">LAB · R&amp;D</span>
+          </div>
           <div class="sub"><span class="pulse-dot"></span><span id="metaLine">Connecting...</span></div>
         </div>
       </div>
@@ -238,41 +356,108 @@
         <button class="mode-btn active" id="modeOperate" onclick="setMode('operate')">Operate</button>
         <button class="mode-btn" id="modeArena" onclick="setMode('arena')">Arena (Models)</button>
         <button class="mode-btn" id="modeOps" onclick="setMode('ops')">Fleet &amp; Ops</button>
+        <a class="mode-btn" id="modeSuperView" href="/super" style="display:none;text-decoration:none" data-origin="rnd">Super-View</a>
       </div>
 
       <div class="toolbar">
+        <button id="channelSwitchBtn" onclick="toggleUiChannel()" title="Switch Founder R&amp;D Lab / Public Demo (Alt+D)">Demo UI</button>
         <button id="langBtn" class="primary" onclick="toggleLang()" title="Switch EN / عربي مصري">عربي</button>
-        <select id="layoutSelect" title="Layout Plugin Registry" onchange="switchLayout(this.value)">
-          <option value="aperture">Layout: Aperture Mix</option>
-          <option value="atc">Plugin: Air-Traffic Ops (Grid)</option>
-          <option value="workbench" disabled>Plugin: Linear Workbench (Pro)</option>
-          <option value="tiling" disabled>Plugin: Multi-Pane Tiling (Pro)</option>
-          <option value="rooms" disabled>Plugin: Team Rooms (Pro)</option>
-        </select>
-        <button id="btnLaunchTop" class="gold" onclick="openMissionModal()">+ Launch Worker</button>
-        <button id="btnSetupTop" onclick="openSetupWizard()">Setup</button>
-        <button id="btnSecTop" onclick="openSecurityModal()">Security &amp; Mobile</button>
-        <button id="btnRefreshTop" onclick="refreshState()">Refresh</button>
+        <details class="m-settings">
+          <summary title="Settings &amp; Tools">⚙ Settings</summary>
+          <div class="m-settings-menu">
+            <select id="layoutSelect" aria-label="Layout Plugin Registry" title="Layout Plugin Registry" onchange="switchLayout(this.value);document.querySelector('details.m-settings')?.removeAttribute('open')">
+              <option value="aperture">Layout: Aperture Mix</option>
+              <option value="atc">Plugin: Air-Traffic Ops (Grid)</option>
+              <option value="workbench" disabled>Plugin: Linear Workbench (Pro)</option>
+              <option value="tiling" disabled>Plugin: Multi-Pane Tiling (Pro)</option>
+              <option value="rooms" disabled>Plugin: Team Rooms (Pro)</option>
+            </select>
+            <button id="btnInspectorTop" onclick="toggleUiInspector()" data-origin="rnd">UI Inspector: OFF</button>
+            <button id="btnLaunchTop" class="gold" onclick="openMissionModal()">+ Launch Worker</button>
+            <button id="btnSetupTop" onclick="openSetupWizard()">Setup</button>
+            <button id="btnSecTop" onclick="openSecurityModal()">Security &amp; Mobile</button>
+            <button id="btnRefreshTop" onclick="refreshState()">Refresh</button>
+          </div>
+        </details>
       </div>
     </header>
 
-    <!-- Zero-Noise Exception Signal (0px when everything is healthy) -->
-    <div id="attentionWrap"></div>
+    <!-- Public Demo Zero-Leak Safety Banner (only shown in public-demo channel) -->
+    <div id="demoSafeBanner" role="status">
+      <span id="demoSafeText">Public Demo Mode active: private projects, domains, Tailscale IPs, and R&amp;D modules are hidden.</span>
+      <button onclick="setUiChannel('founder-lab')" id="demoSafeExitBtn">Back to Founder Lab (Alt+D)</button>
+    </div>
 
-    <!-- Dynamic Layout Plugin Mount -->
-    <main id="appMount"></main>
+    <!-- Debuggable R&D-to-Public Feature Inspector (only in Founder Lab when toggled ON) -->
+    <div id="uiInspectorPanel" data-origin="rnd">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+        <strong id="inspHeadTitle">UI Origin Inspector (ops/UI-FEATURES.json) · Green = PUBLIC, Amber = R&amp;D ONLY</strong>
+        <button onclick="toggleUiInspector()">Close Inspector</button>
+      </div>
+      <div id="uiInspectorList" class="insp-grid"></div>
+    </div>
+
+    <!-- Zero-Noise Exception Signal (0px when everything is healthy) -->
+    <div id="attentionWrap" data-origin="public"></div>
+
+    <!-- Mission Runs (static inputs; only #missionRuns is re-rendered) -->
+    <section id="missionWrap" data-origin="public">
+      <div class="m-row">
+        <textarea id="missionGoal" dir="auto" maxlength="4000" placeholder="Describe a mission. Several numbered or bulleted lines, or ';', become a queue."></textarea>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <select id="missionProject" aria-label="Project"><option value="">Brain (default)</option></select>
+          <label class="m-hint"><input type="checkbox" id="missionAuto"> Auto-run all queued tasks</label>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button id="missionStart" type="button">Start</button>
+            <button id="chimeToggle" type="button" title="Mute or unmute the chime"></button>
+          </div>
+        </div>
+      </div>
+      <div class="m-hint" id="missionMsg"></div>
+      <div id="missionRuns"></div>
+      <details id="analyticsPanel" style="margin-top:8px">
+        <summary class="m-hint" style="cursor:pointer">Analytics (7 days)</summary>
+        <div class="m-kpis" id="analyticsBody"></div>
+      </details>
+      <dialog id="interveneDlg">
+        <h3 style="margin:0 0 6px">Needs your decision</h3>
+        <div id="intvDetail" style="font-size:13px"></div>
+        <div class="m-hint" style="margin-top:4px">Reason: <code id="intvReason"></code> &middot; <a href="#" id="intvLogLink">View log</a></div>
+        <pre id="intvLog" hidden></pre>
+        <textarea id="intvGuidance" maxlength="2000" placeholder="Guidance for the agent (optional, max 2000 chars)"></textarea>
+        <div class="m-hint" id="intvMsg"></div>
+        <div class="m-actions">
+          <button type="button" data-act="approve">Approve &amp; Continue</button>
+          <button type="button" data-act="retry_fallback">Retry with Fallback Agent</button>
+          <button type="button" data-act="inject">Inject Guidance</button>
+          <button type="button" data-act="pause">Pause</button>
+          <button type="button" data-act="abort" style="border-color:var(--red)">Abort</button>
+          <button type="button" id="intvClose">Close</button>
+        </div>
+      </dialog>
+    </section>
+
+    <!-- Dynamic Layout Plugin Mount (collapsed by default in Operate mode for Zen Ma calm) -->
+    <details id="otherProjectsWrap">
+      <summary id="otherProjectsSummary">● Background agents &amp; other projects</summary>
+      <main id="appMount"></main>
+    </details>
   </div>
 
   <!-- Token Unlock Modal -->
   <div class="modal-bg" id="authModal">
     <div class="modal">
       <h3>Unlock Mizan Action Center</h3>
-      <p style="font-size:12px;color:var(--muted);margin:0">Paste Bearer token from <code>ops/.ac-token</code> or open the Local Unlock URL printed by <code>server.mjs</code>.</p>
+      <p style="font-size:12px;color:var(--muted);margin:0">Paste Bearer token from <code>ops/.ac-token</code>, or scan a 60s QR Pairing Code from Security &amp; Mobile.</p>
       <div class="modal-fields">
-        <input id="tokenInput" type="password" placeholder="Paste token..." />
+        <input id="tokenInput" type="password" placeholder="Paste Bearer token..." />
+        <input id="pairCodeInput" type="text" placeholder="Or 60s QR Pairing Code (optional)..." />
+        <input id="pairTotpInput" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit Offline TOTP (only if required)..." style="display:none" />
+        <div id="authModalMsg" style="font-size:11.5px;color:#fca5a5"></div>
       </div>
       <div class="modal-actions">
-        <button class="primary" onclick="saveTokenAndReload()">Unlock</button>
+        <button onclick="submitPairCode()">Pair with Code</button>
+        <button class="primary" onclick="saveTokenAndReload()">Unlock with Token</button>
       </div>
     </div>
   </div>
@@ -302,9 +487,43 @@
 
   <!-- Security & Remote MCP Modal -->
   <div class="modal-bg" id="securityModal">
-    <div class="modal">
-      <h3>Security, Remote MCP &amp; Push Alerts</h3>
+    <div class="modal" style="max-width:560px;max-height:88vh;overflow:auto">
+      <h3>Security, QR Pairing &amp; Offline 2FA</h3>
       <div id="secInfo" style="font-size:12px;color:var(--muted);margin-bottom:10px"></div>
+
+      <div class="phase-box" style="margin-bottom:10px">
+        <div class="phase-head"><span>1. 60s One-Time QR Pairing (Zero-Typing Mobile/Desktop)</span><span class="badge b-green">Zero-Dep SVG</span></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
+          <button id="btnCloudQr" class="primary" style="display:none" onclick="generateQrPair('cloud')">Generate Cloud QR (No Tailscale)</button>
+          <button class="primary" onclick="generateQrPair(false)">Generate Local QR</button>
+          <button onclick="generateQrPair(true)">Generate Tailscale QR</button>
+        </div>
+        <div id="qrPairBox" style="display:none;text-align:center;padding:8px;background:rgba(15,23,42,.5);border-radius:8px">
+          <div id="qrPairSvg" style="display:inline-block;background:#fff;padding:6px;border-radius:8px"></div>
+          <div id="qrPairMeta" style="font-size:11.5px;color:var(--muted);margin-top:6px"></div>
+        </div>
+      </div>
+
+      <div class="phase-box" style="margin-bottom:10px">
+        <div class="phase-head"><span>2. Offline TOTP 2FA (RFC 6238 - Local + Live) &amp; Feature Flags</span><span id="totpStatusBadge" class="badge b-muted">Not Set</span></div>
+        <div style="display:flex;flex-direction:column;gap:6px;margin:8px 0;font-size:12px">
+          <label style="display:flex;align-items:center;gap:6px"><input id="flagQrPair" type="checkbox" checked /> Enable 60s QR Pairing (`enableQrPair`)</label>
+          <label style="display:flex;align-items:center;gap:6px"><input id="flagTotpRemote" type="checkbox" /> Require Offline TOTP for Remote/Tailscale pairing (`requireTotpRemote`)</label>
+          <label style="display:flex;align-items:center;gap:6px"><input id="flagTotpLocal" type="checkbox" /> Require Offline TOTP for Localhost pairing (`requireTotpLocal`)</label>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <button onclick="setupOfflineTotp()">Setup Authenticator QR</button>
+          <button class="gold" onclick="saveSecFlags()">Save Feature Flags</button>
+          <input id="totpTestCode" type="text" inputmode="numeric" maxlength="6" placeholder="Test 6-digit code" style="width:130px" />
+          <button onclick="testOfflineTotp()">Verify</button>
+        </div>
+        <div id="totpQrBox" style="display:none;text-align:center;margin-top:8px;padding:8px;background:rgba(15,23,42,.5);border-radius:8px">
+          <div id="totpQrSvg" style="display:inline-block;background:#fff;padding:6px;border-radius:8px"></div>
+          <div style="font-size:11px;color:var(--muted);margin-top:4px">Scan with Google / Microsoft Authenticator or Bitwarden (100% offline).</div>
+        </div>
+        <div id="secFlagsMsg" style="font-size:11.5px;color:#7dd3fc;margin-top:6px"></div>
+      </div>
+
       <div class="modal-fields">
         <label style="font-size:12px;color:var(--muted)">Optional Push Webhook (e.g. <code>https://ntfy.sh/your-topic</code>, sends only ID/project/reason):</label>
         <input id="webhookInput" type="url" placeholder="https://ntfy.sh/..." />
@@ -372,6 +591,190 @@
     let KB_HITS = [];
     let SWITCHBOARD_STATE = null;
     let SWITCHBOARD_BUSY = false;
+    let UI_CHANNEL = localStorage.getItem("mizan_ui_channel") === "public-demo" ? "public-demo" : "founder-lab";
+    let UI_INSPECTOR = false;
+    document.documentElement.setAttribute("data-channel", UI_CHANNEL);
+
+    function setUiChannel(next) {
+      UI_CHANNEL = next === "public-demo" ? "public-demo" : "founder-lab";
+      localStorage.setItem("mizan_ui_channel", UI_CHANNEL);
+      document.documentElement.setAttribute("data-channel", UI_CHANNEL);
+      if (UI_CHANNEL === "public-demo" && UI_INSPECTOR) {
+        UI_INSPECTOR = false;
+        document.body.classList.remove("ui-debug-on");
+      }
+      const mRuns = document.getElementById("missionRuns");
+      if (mRuns) mRuns.style.display = UI_CHANNEL === "public-demo" ? "none" : "";
+      fillMissionProjects(true);
+      render();
+      refreshState(false);
+    }
+
+    function toggleUiChannel() {
+      setUiChannel(UI_CHANNEL === "founder-lab" ? "public-demo" : "founder-lab");
+    }
+
+    function toggleUiInspector() {
+      document.querySelector("details.m-settings")?.removeAttribute("open");
+      if (UI_CHANNEL === "public-demo") {
+        setUiChannel("founder-lab");
+      }
+      UI_INSPECTOR = !UI_INSPECTOR;
+      document.body.classList.toggle("ui-debug-on", UI_INSPECTOR);
+      render();
+    }
+
+    async function toggleUiFeatureChannel(featureId, curChannel) {
+      const next = curChannel === "public" ? "rnd" : "public";
+      try {
+        await api("/api/ui/features", { method: "POST", body: JSON.stringify({ id: featureId, channel: next }) });
+        await refreshState(false);
+        showToast(LANG === "ar" ? `تم تحويل ${featureId} إلى ${next.toUpperCase()}` : `Moved ${featureId} to ${next.toUpperCase()}`, "ok");
+      } catch (err) {
+        showToast("Feature toggle failed: " + err.message, "warn");
+      }
+    }
+
+    function getEffectiveState(raw) {
+      if (!raw || UI_CHANNEL !== "public-demo") return raw;
+      const nowIso = new Date().toISOString();
+      const demoProjects = [
+        {
+          project: "Acme SaaS Starter",
+          path: "~/workspace/acme-saas",
+          stack: "Next.js 16 · Node 24 · Postgres",
+          notes: "Clean OSS Demo Workspace",
+          board: {
+            project: "Acme SaaS Starter",
+            phases: [{
+              id: "demo-p1",
+              title: "Phase 1: Core API & Auth",
+              tasks: [
+                { id: "t1", title: "Ship OAuth + RBAC smoke tests", status: "done" },
+                { id: "t2", title: "Add rate-limited billing webhook", status: "in_progress" },
+              ],
+            }],
+          },
+        },
+        {
+          project: "Open-Source API Kit",
+          path: "~/workspace/oss-api-kit",
+          stack: "TypeScript · SQLite · Playwright",
+          notes: "Public Demo Repository",
+          board: {
+            project: "Open-Source API Kit",
+            phases: [{
+              id: "demo-p2",
+              title: "Release v1.0 Checklist",
+              tasks: [
+                { id: "t3", title: "Verify zero-dep CLI installer", status: "done" },
+              ],
+            }],
+          },
+        },
+      ];
+      return {
+        ...raw,
+        needsAttention: [],
+        projects: demoProjects,
+        brain: { ...(raw.brain || {}), projectCount: demoProjects.length },
+        missionWorkers: [],
+        liveSessions: {
+          sessions: [
+            {
+              id: "DEMO-AGY",
+              project: "Acme SaaS Starter",
+              agentId: "antigravity",
+              role: "Lead Coordinator (Demo)",
+              status: "running",
+              currentTask: "Verifying Phase 1 integration tests (64/64 PASS)",
+              branch: "demo",
+              updatedAt: nowIso,
+            },
+          ],
+        },
+        directives: { items: [], broadcast: null },
+        decisions: { items: [] },
+        recentActivity: [
+          { ts: nowIso, category: "system", project: "Acme SaaS Starter", summary: "Demo workspace verified (64/64 QA checks PASS)" },
+        ],
+        security: {
+          ...(raw.security || {}),
+          tailscaleIp: null,
+          publicUrl: null,
+        },
+      };
+    }
+
+    function syncChannelChrome(rawState) {
+      const isLab = UI_CHANNEL === "founder-lab";
+      const ar = LANG === "ar";
+      const chInfo = rawState?.uiChannel || {};
+      const branch = chInfo.branch || "main";
+      const badge = document.getElementById("channelBadge");
+      if (badge) {
+        badge.textContent = isLab
+          ? (ar ? `LAB · ${branch}` : `LAB · ${branch}`)
+          : (ar ? "PUBLIC · ديمو" : "PUBLIC · DEMO");
+      }
+      const sw = document.getElementById("channelSwitchBtn");
+      if (sw) {
+        sw.textContent = isLab
+          ? (ar ? "وضع الديمو" : "Demo UI")
+          : (ar ? "نسختي (Lab)" : "Founder Lab");
+        sw.className = isLab ? "" : "gold";
+      }
+      const bannerText = document.getElementById("demoSafeText");
+      if (bannerText) {
+        bannerText.textContent = ar
+          ? "وضع الديمو الآمن شغّال: مشاريعك الخاصة والـ IP والدومين وتجارب R&D مخفية تماماً."
+          : "Public Demo Mode active: private projects, domains, Tailscale IPs, and R&D modules are hidden.";
+      }
+      const exitBtn = document.getElementById("demoSafeExitBtn");
+      if (exitBtn) {
+        exitBtn.textContent = ar ? "رجوع لنسختي (Alt+D)" : "Back to Founder Lab (Alt+D)";
+      }
+      const inspBtn = document.getElementById("btnInspectorTop");
+      if (inspBtn) {
+        inspBtn.style.display = isLab ? "" : "none";
+        inspBtn.textContent = ar
+          ? `فاحص العناصر: ${UI_INSPECTOR ? "شغّال" : "مقفول"}`
+          : `UI Inspector: ${UI_INSPECTOR ? "ON" : "OFF"}`;
+      }
+      // Show Mizan Super-View link automatically when super.html exists on branch (R&D or graduated to Public)
+      const svLink = document.getElementById("modeSuperView");
+      if (svLink) {
+        const svFeat = (chInfo.features || []).find((f) => f.id === "super-view");
+        const allowedInDemo = svFeat && svFeat.channel === "public";
+        svLink.style.display = chInfo.hasSuperView && (isLab || allowedInDemo) ? "" : "none";
+      }
+      // Render Feature Graduation Panel when UI Inspector is ON
+      const inspList = document.getElementById("uiInspectorList");
+      if (inspList && UI_INSPECTOR && isLab) {
+        const feats = chInfo.features || [];
+        inspList.innerHTML = feats.map((f) => {
+          const isPub = f.channel === "public";
+          const title = ar && f.titleAr ? f.titleAr : f.title;
+          const btnLabel = isPub
+            ? (ar ? "PUBLIC -> أرجع لـ R&D" : "PUBLIC -> Move R&D")
+            : (ar ? "R&D -> رقّي لـ PUBLIC" : "R&D -> Promote");
+          return `<div class="insp-row" data-origin="${isPub ? "public" : "rnd"}">
+            <div class="insp-meta">
+              <b>${esc(title)}</b>
+              <code>${esc(f.ownerFile || "")}${f.href ? " · " + esc(f.href) : ""}</code>
+            </div>
+            <button class="${isPub ? "primary" : "gold"}" onclick="toggleUiFeatureChannel('${esc(f.id)}','${esc(f.channel)}')">${esc(btnLabel)}</button>
+          </div>`;
+        }).join("");
+      }
+    }
+
+    window.addEventListener("keydown", (e) => {
+      if (e.altKey && String(e.key || "").toLowerCase() === "d") {
+        e.preventDefault();
+        toggleUiChannel();
+      }
+    });
 
     const I18N = {
       en: {
@@ -529,6 +932,62 @@
     let ARENA_CURRENT_RUN = null; // { id, prompt, project, models: { [id]: { id, label, status, text, latencyMs, error } } }
     let ARENA_STREAM_ABORT = null;
 
+    let PENDING_PAIR_CODE = "";
+    async function consumePairHash() {
+      const m = String(location.hash || "").match(/pair=([A-Za-z0-9_-]{8,64})/);
+      if (!m) return false;
+      const code = m[1];
+      history.replaceState({}, "", location.pathname + location.search);
+      return await exchangePairCode(code, "");
+    }
+
+    async function exchangePairCode(code, totp) {
+      const msg = document.getElementById("authModalMsg");
+      try {
+        const res = await fetch("/api/auth/pair", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code, totp }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.token) {
+          localStorage.setItem("mizan_ac_token", data.token);
+          PENDING_PAIR_CODE = "";
+          document.getElementById("authModal")?.classList.remove("open");
+          await refreshState(false);
+          if (typeof window.__mizanStartStream === "function") window.__mizanStartStream();
+          return true;
+        }
+        if (data.totpRequired) {
+          PENDING_PAIR_CODE = code;
+          const pIn = document.getElementById("pairCodeInput");
+          const tIn = document.getElementById("pairTotpInput");
+          if (pIn) pIn.value = code;
+          if (tIn) { tIn.style.display = ""; tIn.focus(); }
+          if (msg) msg.textContent = data.error || "Enter 6-digit Offline TOTP code.";
+          document.getElementById("authModal")?.classList.add("open");
+          return false;
+        }
+        if (msg) msg.textContent = data.error || "Pairing failed.";
+        document.getElementById("authModal")?.classList.add("open");
+        return false;
+      } catch (err) {
+        if (msg) msg.textContent = err.message;
+        return false;
+      }
+    }
+
+    async function submitPairCode() {
+      const code = (document.getElementById("pairCodeInput")?.value || PENDING_PAIR_CODE || "").trim();
+      const totp = (document.getElementById("pairTotpInput")?.value || "").trim();
+      if (!code) {
+        const msg = document.getElementById("authModalMsg");
+        if (msg) msg.textContent = "Enter a 60s pairing code.";
+        return;
+      }
+      await exchangePairCode(code, totp);
+    }
+
     function getToken() {
       const params = new URLSearchParams(location.search);
       const urlTok = params.get("token");
@@ -545,9 +1004,16 @@
       const headers = { ...(opts.headers || {}), Authorization: "Bearer " + tok };
       if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
       const res = await fetch(url, { ...opts, headers });
-      if (res.status === 401) {
+      if (res.status === 401 || res.status === 429) {
+        const errData = await res.json().catch(() => ({}));
+        const authMsg = document.getElementById("authModalMsg");
+        if (authMsg) {
+          authMsg.textContent = res.status === 429
+            ? `${errData.error || "Rate limited"} Paste the current token from ops/.ac-token to unlock immediately.`
+            : "Token invalid or rotated. Paste the current token from ops/.ac-token.";
+        }
         document.getElementById("authModal").classList.add("open");
-        throw new Error("Unauthorized");
+        throw new Error(errData.error || (res.status === 429 ? "Rate limited (429)" : "Unauthorized"));
       }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -582,6 +1048,7 @@
     }
 
     function setMode(m) {
+      document.querySelector("details.m-settings")?.removeAttribute("open");
       MODE = m;
       ["operate", "arena", "ops"].forEach((x) => {
         document.getElementById("mode" + x[0].toUpperCase() + x.slice(1)).classList.toggle("active", x === m);
@@ -638,10 +1105,21 @@
       const inp = document.getElementById("zenQuickInput");
       const text = (inp?.value || "").trim();
       if (!text) return;
-      const selVal = document.getElementById("zenQuickModel")?.value || "claude:haiku";
+      const selVal = document.getElementById("zenQuickModel")?.value || "web:deepseek-web";
       const [cliOverride, modelOverride] = selVal.split(":");
       inp.value = "";
-      {
+      if (cliOverride === "web") {
+        const res = await api("/api/web-bridge/dispatch", {
+          method: "POST",
+          body: JSON.stringify({
+            project: SELECTED_PROJECT || "Personal Venture OS",
+            provider: modelOverride || "deepseek-web",
+            prompt: text,
+          }),
+        });
+        if (res?.jobId) { SELECTED_AGENT_ID = res.jobId; window.ZEN_TAB = "now"; }
+        showToast(LANG === "ar" ? `تم الإرسال لتاب ${modelOverride} — الرد هيظهر هنا منسّق!` : `Sent to ${modelOverride} tab — formatted answer arriving here!`, "ok");
+      } else {
         const res = await api("/api/missions/launch", {
           method: "POST",
           body: JSON.stringify({
@@ -797,15 +1275,38 @@
       if (!text || !SELECTED_AGENT_ID) return;
       inp.value = "";
       const selVal = document.getElementById("agentModelSelect")?.value || window.ZEN_MODEL || "claude:haiku";
-      const isSpawnedWorker = (STATE?.missionWorkers || []).some((w) => w.id === SELECTED_AGENT_ID);
+      const isWebPick = selVal.startsWith("web:");
+      const isSpawnedWorker = !isWebPick && !String(SELECTED_AGENT_ID || "").startsWith("WEB-") && (STATE?.missionWorkers || []).some((w) => w.id === SELECTED_AGENT_ID);
       if (isSpawnedWorker) {
         await api("/api/missions/input", {
           method: "POST",
           body: JSON.stringify({ id: SELECTED_AGENT_ID, project: SELECTED_PROJECT, text }),
         });
       } else {
-        // External IDE sessions
+        // External IDE sessions or Web Bridge pick
         const [cliOverride, modelOverride] = selVal.split(":");
+        if (cliOverride === "web") {
+          const res = await api("/api/web-bridge/dispatch", {
+            method: "POST",
+            body: JSON.stringify({
+              project: SELECTED_PROJECT || "Personal Venture OS",
+              provider: modelOverride || "deepseek-web",
+              prompt: text,
+            }),
+          });
+          if (res?.jobId) {
+            SELECTED_AGENT_ID = res.jobId;
+            window.ZEN_TAB = "now";
+          }
+          showToast(
+            LANG === "ar"
+              ? `تم الإرسال لتاب ${modelOverride} في الخلفية عبر Chrome Extension — الرد هيظهر هنا منسّق!`
+              : `Dispatched to open ${modelOverride} tab via Chrome Extension — formatted answer arriving in Now!`,
+            "ok"
+          );
+          await refreshState();
+          return;
+        }
         const isClaudeSess = String(SELECTED_AGENT_ID || "").startsWith("CLD-");
         const resumeSessionId = isClaudeSess ? String(SELECTED_AGENT_ID).replace(/^CLD-/, "") : "";
         const res = await api("/api/missions/launch", {
@@ -982,13 +1483,43 @@
 
     // === Modals ===
     function closeModal(id) { document.getElementById(id).classList.remove("open"); }
-    function saveTokenAndReload() {
-      const v = document.getElementById("tokenInput").value.trim();
-      if (v) localStorage.setItem("mizan_ac_token", v);
+    async function saveTokenAndReload() {
+      const raw = document.getElementById("tokenInput").value
+        .trim()
+        .replace(/^["']|["']$/g, "")
+        .replace(/^Bearer\s+/i, "")
+        .replace(/\s+/g, "");
+      const msg = document.getElementById("authModalMsg");
+      if (!raw) {
+        if (msg) msg.textContent = "Paste Bearer token from ops/.ac-token first.";
+        return;
+      }
+      if (msg) msg.textContent = "Verifying token...";
+      try {
+        const probe = await fetch("/api/security/flags", {
+          headers: { Authorization: "Bearer " + raw },
+        });
+        if (!probe.ok) {
+          const errBody = await probe.json().catch(() => ({}));
+          if (msg) {
+            msg.textContent = probe.status === 401
+              ? "Wrong or old token (does not match ops/.ac-token). Copy the latest token and retry."
+              : (errBody.error || `Auth failed (HTTP ${probe.status})`);
+          }
+          return;
+        }
+      } catch (err) {
+        if (msg) msg.textContent = "Cannot reach server: " + err.message;
+        return;
+      }
+      localStorage.setItem("mizan_ac_token", raw);
+      if (msg) msg.textContent = "";
       closeModal("authModal");
-      refreshState();
+      await refreshState(false);
+      if (typeof window.__mizanStartStream === "function") window.__mizanStartStream();
     }
     function openMissionModal() {
+      document.querySelector("details.m-settings")?.removeAttribute("open");
       const sel = document.getElementById("mProject");
       sel.innerHTML = (STATE?.projects || []).map((p) => `<option value="${esc(p.project)}" data-path="${esc(p.path)}" ${p.project === SELECTED_PROJECT ? "selected" : ""}>${esc(p.project)}</option>`).join("");
       const wrap = document.getElementById("mPersonas");
@@ -1271,14 +1802,108 @@
         }
       }
     }
-    function openSecurityModal() {
+    async function openSecurityModal() {
+      document.querySelector("details.m-settings")?.removeAttribute("open");
       const sec = STATE?.security || {};
       document.getElementById("secInfo").innerHTML = `
-        <div><strong>Hardened:</strong> Host/Origin Guard + Timing-Safe Bearer Auth</div>
+        <div><strong>Hardened:</strong> Host/Origin Guard + Timing-Safe Bearer Auth + 60s QR Pairing + Offline TOTP</div>
         <div><strong>Remote MCP:</strong> <code>/mcp</code> (Streamable HTTP, ${sec.remoteMcp?.toolsCount || 5} safe tools, zero shell exec)</div>
         <div><strong>Tailscale IP:</strong> ${esc(sec.tailscaleIp || "Localhost only")}</div>
       `;
       document.getElementById("securityModal").classList.add("open");
+      try {
+        const isDemo = UI_CHANNEL === "public-demo";
+        const st = await api(isDemo ? "/api/security/flags?demo=1" : "/api/security/flags");
+        const tsDisplay = isDemo ? "Hidden (Demo Safe Mode)" : (st?.tailscaleIp || sec.tailscaleIp || "Localhost only");
+        const pubDisplay = isDemo ? "" : (st?.publicUrl || sec.publicUrl || "");
+        const cloudBtn = document.getElementById("btnCloudQr");
+        if (cloudBtn) {
+          cloudBtn.style.display = pubDisplay ? "" : "none";
+          if (pubDisplay) cloudBtn.textContent = `Generate Cloud QR (${pubDisplay.replace(/^https?:\/\//, "")})`;
+        }
+        document.getElementById("secInfo").innerHTML = `
+          <div><strong>Hardened:</strong> Host/Origin Guard + Timing-Safe Bearer Auth + 60s QR Pairing + Offline TOTP</div>
+          <div><strong>Remote MCP:</strong> <code>/mcp</code> (Streamable HTTP, ${sec.remoteMcp?.toolsCount || 5} safe tools, zero shell exec)</div>
+          <div><strong>Tailscale IP:</strong> ${esc(tsDisplay)}</div>
+          ${pubDisplay ? `<div><strong>Cloud HTTPS (No Tailscale):</strong> <a href="${esc(pubDisplay)}" target="_blank" rel="noopener">${esc(pubDisplay)}</a></div>` : ""}
+        `;
+        if (st?.flags) {
+          document.getElementById("flagQrPair").checked = st.flags.enableQrPair !== false;
+          document.getElementById("flagTotpRemote").checked = Boolean(st.flags.requireTotpRemote);
+          document.getElementById("flagTotpLocal").checked = Boolean(st.flags.requireTotpLocal);
+        }
+        const b = document.getElementById("totpStatusBadge");
+        if (b) {
+          b.className = st.totpConfigured ? "badge b-green" : "badge b-muted";
+          b.textContent = st.totpConfigured ? "Configured (Offline)" : "Not Set";
+        }
+        // Immediately render a live scannable QR code when QR pairing is enabled (Cloud HTTPS if configured, else Local)
+        if (!st?.flags || st.flags.enableQrPair !== false) {
+          await generateQrPair(pubDisplay ? "cloud" : false);
+        }
+      } catch (err) {
+        const flagsMsg = document.getElementById("secFlagsMsg");
+        if (flagsMsg) flagsMsg.textContent = "Security load error: " + (err?.message || "Unauthorized");
+      }
+    }
+
+    async function generateQrPair(target) {
+      const box = document.getElementById("qrPairBox");
+      const svgWrap = document.getElementById("qrPairSvg");
+      const meta = document.getElementById("qrPairMeta");
+      const payload = target === "cloud"
+        ? { mode: "cloud", usePublic: true }
+        : { mode: target ? "tailscale" : "local", useTailscale: Boolean(target) };
+      try {
+        const res = await api("/api/security/qr-pair", { method: "POST", body: JSON.stringify(payload) });
+        svgWrap.innerHTML = res.svg;
+        meta.innerHTML = `Code: <code>${esc(res.code)}</code> &middot; Expires in ${res.ttlSec}s &middot; <a href="${esc(res.pairUrl)}" target="_blank" rel="noopener">Open Pair Link</a>`;
+        box.style.display = "block";
+      } catch (err) {
+        document.getElementById("secFlagsMsg").textContent = "QR Error: " + err.message;
+      }
+    }
+
+    async function setupOfflineTotp() {
+      const msg = document.getElementById("secFlagsMsg");
+      try {
+        const res = await api("/api/security/totp/setup", { method: "POST", body: JSON.stringify({}) });
+        document.getElementById("totpQrSvg").innerHTML = res.svg;
+        document.getElementById("totpQrBox").style.display = "block";
+        const b = document.getElementById("totpStatusBadge");
+        if (b) { b.className = "badge b-green"; b.textContent = "Configured (Offline)"; }
+        msg.textContent = "Authenticator QR ready. Scan it and click Verify with a 6-digit code.";
+      } catch (err) {
+        msg.textContent = "TOTP Setup Error: " + err.message;
+      }
+    }
+
+    async function testOfflineTotp() {
+      const msg = document.getElementById("secFlagsMsg");
+      const code = (document.getElementById("totpTestCode")?.value || "").trim();
+      try {
+        const res = await api("/api/security/totp/verify", { method: "POST", body: JSON.stringify({ code }) });
+        msg.textContent = res.valid ? "TOTP verified OK (offline RFC 6238 match)." : "Invalid 6-digit code; check device clock.";
+      } catch (err) {
+        msg.textContent = "Verify Error: " + err.message;
+      }
+    }
+
+    async function saveSecFlags() {
+      const msg = document.getElementById("secFlagsMsg");
+      try {
+        await api("/api/security/flags", {
+          method: "POST",
+          body: JSON.stringify({
+            enableQrPair: document.getElementById("flagQrPair").checked,
+            requireTotpRemote: document.getElementById("flagTotpRemote").checked,
+            requireTotpLocal: document.getElementById("flagTotpLocal").checked,
+          }),
+        });
+        msg.textContent = "Security feature flags saved (ops/security-flags.json).";
+      } catch (err) {
+        msg.textContent = "Save Error: " + err.message;
+      }
     }
     async function saveWebhook() {
       const url = document.getElementById("webhookInput").value.trim();
@@ -1288,6 +1913,7 @@
     }
 
     async function openSetupWizard() {
+      document.querySelector("details.m-settings")?.removeAttribute("open");
       document.getElementById("setupModal").classList.add("open");
       const bar = document.getElementById("setupStatusBar");
       bar.textContent = "Checking projects & installed coding agents...";
@@ -1688,7 +2314,7 @@
                 <div style="font-size:11.5px;color:var(--muted)">${esc(t("arenaSub"))}</div>
               </div>
               <div style="display:flex;gap:8px;align-items:center">
-                <select id="arenaProject">
+                <select id="arenaProject" aria-label="Arena Project Context">
                   <option value="Global Arena">Context: Global Arena</option>
                   ${projects.map((p) => `<option value="${esc(p.project)}" ${p.project === SELECTED_PROJECT ? "selected" : ""}>Context: ${esc(p.project)}</option>`).join("")}
                 </select>
@@ -1748,7 +2374,7 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <span class="badge b-purple">${esc(t("broadcastBadge"))}</span>
             <input id="bcastInput" dir="auto" style="flex:1" placeholder="${esc(t("broadcastPh"))}" />
-            <select id="bcastPriority"><option value="normal">Normal</option><option value="urgent">Urgent</option></select>
+            <select id="bcastPriority" aria-label="Broadcast Priority"><option value="normal">Normal</option><option value="urgent">Urgent</option></select>
             <button class="primary" onclick="sendBroadcast()">${esc(t("broadcastBtn"))}</button>
             ${ab ? `<button class="danger" onclick="clearBroadcast()">${esc(t("clearActive"))}</button>` : ""}
           </div>
@@ -1804,7 +2430,7 @@
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
               <strong style="font-size:13.5px">${LANG === "ar" ? "سجل التفاعلات الموحّد (Activity Log)" : "Unified Activity Log"}</strong>
-              <select onchange="ACTIVITY_FILTER=this.value;render()">
+              <select aria-label="Activity Log Category Filter" onchange="ACTIVITY_FILTER=this.value;render()">
                 <option value="" ${!ACTIVITY_FILTER ? "selected" : ""}>All Categories</option>
                 ${["control-plane", "worker", "arena", "decision", "browser", "mobile-android", "mobile-ios"].map((c) => `<option value="${c}" ${ACTIVITY_FILTER === c ? "selected" : ""}>${c}</option>`).join("")}
               </select>
@@ -1906,7 +2532,7 @@
               <strong style="font-size:13.5px">${LANG === "ar" ? "منقّي الخصوصية وفاحص ملفات المعرفة (Fail-Closed Privacy Distiller)" : "Fail-Closed Privacy Distiller & Inbound .md Scanner"}</strong>
               <span class="badge b-green">16 KB Cap &middot; Zero --force &middot; Ed25519</span>
             </div>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="two-col" style="gap:12px">
               <div style="display:flex;flex-direction:column;gap:6px">
                 <input id="distillDomain" dir="auto" placeholder="domain_tag (e.g. git, mobile, node)" value="general" />
                 <input id="distillRootCause" dir="auto" placeholder="${LANG === "ar" ? "السبب الجذري (جرب تحط مفتاح أو مسار عشان تشوف المسح التلقائي)..." : "Root cause (try pasting a fake path or token to see deterministic redaction)..."}" />
@@ -2040,9 +2666,13 @@
     function render() {
       if (!STATE) return;
       applyLanguageChrome();
-      const alerts = STATE.needsAttention || [];
+      syncChannelChrome(STATE);
+      const viewState = getEffectiveState(STATE);
+      const alerts = viewState.needsAttention || [];
       document.title = alerts.length ? `[${alerts.length}!] ${t("brand")}` : t("brand");
-      document.getElementById("metaLine").textContent = t("liveMeta", STATE.brain?.projectCount || 0, new Date(STATE.serverTime).toLocaleTimeString());
+      document.getElementById("metaLine").textContent = UI_CHANNEL === "public-demo"
+        ? (LANG === "ar" ? "وضع الديمو الآمن · 2 مشروع تجريبي · البيانات الخاصة مخفية" : "Public Demo Safe Mode · 2 sample projects · private data masked")
+        : t("liveMeta", viewState.brain?.projectCount || 0, new Date(viewState.serverTime).toLocaleTimeString());
 
       // Zero-noise exception banner (collapsed by default when > 1 alert for calm UX)
       const showAlertItems = alerts.length <= 1 || ALERTS_EXPANDED;
@@ -2068,25 +2698,49 @@
                             <button onclick="clearBlocker('${esc(a.id)}')">${esc(t("dismiss"))}</button>`}
                      </div>
                    </div>
-                   ${a.kind !== "decision" && (a.quickActions || []).length ? `
-                     <div style="display:flex;flex-wrap:wrap;gap:6px">
-                       ${a.quickActions.map((qa) => `<button class="primary" onclick="sendQuickReply('${esc(a.id)}',${JSON.stringify(a.project).replace(/"/g, '&quot;')},${JSON.stringify(qa).replace(/"/g, '&quot;')})"><bdi dir="auto">${esc(localizeQuickAction(qa))}</bdi></button>`).join("")}
-                     </div>
-                   ` : ""}
                  </div>
                `).join("")}
              </div>` : ""}
            </div>`
         : "";
 
-      const renderer = window.MizanLayouts[ACTIVE_LAYOUT] || window.MizanLayouts.aperture;
-      document.getElementById("appMount").innerHTML = renderer(STATE);
+      const mWrap = document.getElementById("missionWrap");
+      if (mWrap) mWrap.style.display = MODE === "operate" ? "" : "none";
+
+      const opWrap = document.getElementById("otherProjectsWrap");
+      const opSum = document.getElementById("otherProjectsSummary");
+      if (opWrap && opSum) {
+        const activeWorkers = (viewState.missionWorkers || []).filter((w) => ["running", "paused", "stalled", "blocked"].includes(String(w.status || "").toLowerCase()));
+        const workerIds = new Set(activeWorkers.map((w) => w.id));
+        // Mission workers also appear as W-* live-session rows: count each once.
+        const runningCnt = activeWorkers.length
+          + (viewState.liveSessions?.sessions || []).filter((s) => String(s.status || "").toLowerCase() === "running" && !workerIds.has(s.id)).length;
+        const projCnt = viewState.brain?.projectCount || 0;
+        opSum.textContent = LANG === "ar"
+          ? `● الوكلاء في الخلفية والمشاريع الأخرى (${runningCnt} نشط · ${projCnt} مشروع)`
+          : `● Background agents & other projects (${runningCnt} active · ${projCnt} projects)`;
+        if (MODE !== "operate") {
+          opWrap.open = true;
+          opSum.style.display = "none";
+        } else {
+          opSum.style.display = "";
+        }
+      }
+
+      // Arena (Models) and Fleet & Ops always render via the full multi-mode Aperture engine;
+      // Operate uses the selected layout plugin (e.g. zen-ma, aperture, atc).
+      const renderer = MODE === "operate"
+        ? (window.MizanLayouts[ACTIVE_LAYOUT] || window.MizanLayouts.aperture)
+        : window.MizanLayouts.aperture;
+      document.getElementById("appMount").innerHTML = renderer(viewState);
     }
 
     let WIZARD_AUTO_CHECKED = false;
     async function refreshState(isAutoPoll = false) {
+      if (isAutoPoll && document.getElementById("authModal")?.classList.contains("open")) return;
       try {
-        STATE = await api("/api/state");
+        STATE = await api(UI_CHANNEL === "public-demo" ? "/api/state?demo=1" : "/api/state");
+        fillMissionProjects();
         syncLayoutPlugins(STATE.layoutPlugins || []);
         const ae = document.activeElement;
         const mount = document.getElementById("appMount");
@@ -2099,13 +2753,332 @@
             openSetupWizard();
           }
         }
+      } catch (err) {
+        const meta = document.getElementById("metaLine");
+        if (meta && !STATE) {
+          meta.textContent = `Auth / Connection needed (${err?.message || "check token"})`;
+        }
+      }
+    }
+
+    // ---- Mission Runs ----------------------------------------------------------
+    const MS = { openDet: new Set(), det: {}, runs: [], seen: new Set(), muted: localStorage.getItem("mizan_chime_muted") === "1", filled: false, dlgRun: null, ac: null, anTimer: null };
+    const M_PILLS = ["Plan", "Review", "Build", "Verify", "Done"];
+    const M_IDX = { INTAKE: 0, PLAN: 0, REVIEW: 1, EXECUTE: 2, HEALING: 2, VERIFY: 3, DONE: 4 };
+
+    function fillMissionProjects(force = false) {
+      if ((!force && MS.filled) || !STATE) return;
+      const eff = getEffectiveState(STATE);
+      const ps = eff?.projects || [];
+      if (!ps.length) return;
+      MS.filled = true;
+      document.getElementById("missionProject").innerHTML =
+        `<option value="">${UI_CHANNEL === "public-demo" ? "Demo Workspace (default)" : "Brain (default)"}</option>` +
+        ps.map((p) => `<option value="${esc(p.path)}" data-name="${esc(p.project)}">${esc(p.project)} - ${esc(p.path)}</option>`).join("");
+    }
+
+    function fmtDur(ms) {
+      if (ms == null) return "—";
+      const s = Math.max(0, Math.round(ms / 1000));
+      if (s < 60) return s + "s";
+      if (s < 3600) return Math.floor(s / 60) + "m " + (s % 60) + "s";
+      return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m";
+    }
+
+    function missionCurIdx(r) {
+      if (M_IDX[r.stage] !== undefined) return M_IDX[r.stage];
+      for (let i = (r.history || []).length - 1; i >= 0; i--) if (M_IDX[r.history[i].stage] !== undefined) return M_IDX[r.history[i].stage];
+      return 0;
+    }
+
+    function renderMissionRuns() {
+      const isTerm = (r) => r.stage === "DONE" || r.stage === "ABORTED";
+      const live = MS.runs.filter((r) => r.stage !== "QUEUED" && !isTerm(r)).slice(0, 6);
+      const hist = MS.runs.filter(isTerm);
+      const queued = MS.runs.filter((r) => r.stage === "QUEUED").sort((a, b) => a.task_index - b.task_index);
+      const agents = (STATE && STATE.fleet && STATE.fleet.agents) || [];
+      const html = live.map((r) => {
+        const cur = missionCurIdx(r);
+        const pills = M_PILLS.map((p, i) => {
+          let cls = i < cur || r.stage === "DONE" ? "past" : "";
+          if (i === cur && r.stage !== "DONE") cls = r.stage === "NEEDS_INTERVENTION" ? "ni" : r.stage === "HEALING" ? "heal" : r.stage === "ABORTED" ? "dead" : "cur";
+          if (i === cur && r.stage === "DONE") cls = "past";
+          return `<span class="m-pill ${cls}">${p}</span>`;
+        }).join("");
+        const ag = agents.find((a) => a.id === r.agent);
+        const used = ag && ag.liveQuota && typeof ag.liveQuota.usedPct === "number" ? Math.min(100, Math.max(0, ag.liveQuota.usedPct)) : null;
+        const terminal = r.stage === "DONE" || r.stage === "ABORTED";
+        const root = r.parent_id || r.run_id;
+        const total = MS.runs.filter((x) => (x.parent_id || x.run_id) === root).length;
+        const dot = { NEEDS_INTERVENTION: "ni", HEALING: "heal", DONE: "ok", ABORTED: "dead" }[r.stage] || "run";
+        const elapsed = terminal ? fmtDur(Date.parse(r.stageSince) - Date.parse(r.createdAt)) : `<span data-elapsed="${esc(r.stageSince)}"></span>`;
+        const open = MS.openDet.has(r.run_id);
+        return `<div class="m-run">
+          <div class="m-surface"><span class="m-dot ${dot}" title="${esc(r.stage)}"></span><span><bdi dir="ltr">${esc(r.agent || "—")}</bdi> (<bdi dir="auto">${esc(r.routeReason || r.stage)}</bdi>) &middot; ${elapsed} &middot; Task ${esc(r.task_index)}/${total}</span></div>
+          <div><bdi dir="auto">${esc(r.goal)}</bdi>${r.stage === "NEEDS_INTERVENTION" ? ` <span class="m-hint">${esc(r.reason || "")}</span> <button type="button" data-open="${esc(r.run_id)}">Decide</button>` : ""}</div>
+          ${missionEtaHtml(r)}
+          <div class="m-pills">${pills}</div>
+          <details class="m-det" data-det="${esc(r.run_id)}"${open ? " open" : ""}><summary>Details</summary>
+            <div class="m-meta"><span><bdi dir="ltr">${esc(r.run_id)}</bdi></span><span>${esc(r.stage)}</span><span>attempt ${esc(r.attempt)}</span><span>heals ${esc(r.heal_count)}</span><span>rework ${esc(r.rework_count)}</span>
+            ${used !== null ? `<span title="quota used">quota <span class="m-bar"><i style="width:${used}%"></i></span> ${Math.round(used)}%</span>` : ""}</div>
+            <div data-det-body="${esc(r.run_id)}">${open ? MS.det[r.run_id] || "Loading..." : ""}</div>
+          </details></div>`;
+      }).join("");
+      const q = queued.length
+        ? `<div class="m-run"><div class="m-hint">Queued</div>${queued.map((r) => `<div class="m-meta" style="margin-top:4px"><span>#${esc(r.task_index)} <bdi dir="auto">${esc(r.goal)}</bdi></span><button type="button" data-start="${esc(r.run_id)}">Start</button></div>`).join("")}</div>`
+        : "";
+      const histHtml = hist.length
+        ? `<details id="missionHistory" class="m-hist"${MS.histOpen ? " open" : ""}><summary>History (${hist.length})</summary>${hist.map((r) => {
+            const dot = r.stage === "DONE" ? "ok" : "dead";
+            return `<div class="m-hline"><span class="m-dot ${dot}" title="${esc(r.stage)}"></span><bdi dir="auto">${esc(r.goal)}</bdi><span class="m-hint">${esc(r.stage)} &middot; ${esc(fmtDur(Date.parse(r.stageSince) - Date.parse(r.createdAt)))}</span></div>`;
+          }).join("")}</details>`
+        : "";
+      document.getElementById("missionRuns").innerHTML = html + q + histHtml;
+      tickElapsed();
+    }
+
+    // Empirical ETA from past DONE runs (server-side stageEtaStats). Fewer than 5 samples: no estimate, no bar.
+    function missionEtaHtml(r) {
+      const e = r.eta;
+      if (!e || r.stage === "NEEDS_INTERVENTION") return "";
+      if ((e.n || 0) < 5) return `<div class="m-eta m-hint"><bdi dir="auto">learning ETA (${esc(e.n || 0)}/5)</bdi></div>`;
+      return `<div class="m-eta m-hint"><bdi dir="auto">est. ~${esc(fmtDur(e.p50))}&ndash;${esc(fmtDur(e.p80))} (n=${esc(e.n)})</bdi><span class="m-etabar"><i data-eta-since="${esc(r.stageSince)}" data-eta-p80="${esc(e.p80)}"></i></span></div>`;
+    }
+
+    function tickElapsed() {
+      document.querySelectorAll("#missionRuns [data-elapsed]").forEach((el) => {
+        el.textContent = fmtDur(Date.now() - Date.parse(el.dataset.elapsed));
+      });
+      document.querySelectorAll("#missionRuns [data-eta-since]").forEach((el) => {
+        const el_ms = Date.now() - Date.parse(el.dataset.etaSince);
+        const p80 = Number(el.dataset.etaP80) || 1;
+        el.style.width = Math.min(95, Math.max(0, (el_ms / p80) * 100)) + "%";
+        el.style.background = el_ms > p80 ? "var(--yellow)" : "";
+      });
+    }
+
+    function chime() {
+      if (MS.muted) return;
+      try {
+        const ctx = MS.ac || (MS.ac = new (window.AudioContext || window.webkitAudioContext)());
+        [[660, 0], [880, 0.14]].forEach(([f, t]) => {
+          const o = ctx.createOscillator(), g = ctx.createGain();
+          o.type = "sine"; o.frequency.value = f; g.gain.value = 0.05;
+          o.connect(g); g.connect(ctx.destination);
+          o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.12);
+        });
       } catch {}
     }
 
+    function maybeOpenDrawer() {
+      const dlg = document.getElementById("interveneDlg");
+      if (dlg.open) return;
+      const r = MS.runs.find((x) => x.stage === "NEEDS_INTERVENTION" && !MS.seen.has(`${x.run_id}:${x.attempt}:${x.reason}`));
+      if (!r) return;
+      MS.seen.add(`${r.run_id}:${r.attempt}:${r.reason}`);
+      openDrawer(r);
+      chime();
+    }
+
+    function openDrawer(r) {
+      const dlg = document.getElementById("interveneDlg");
+      MS.dlgRun = r;
+      document.getElementById("intvDetail").innerHTML = `<bdi dir="auto">${esc(r.detail || "This run needs your decision.")}</bdi>`;
+      document.getElementById("intvReason").textContent = r.reason || "";
+      document.getElementById("intvLog").hidden = true;
+      document.getElementById("intvGuidance").value = "";
+      document.getElementById("intvMsg").textContent = "";
+      if (!dlg.open) dlg.showModal();
+    }
+
+    async function missionAction(runId, action, guidance) {
+      return api("/api/runs/action", { method: "POST", body: JSON.stringify({ runId, action, guidance }) });
+    }
+
+    // Lazy run detail: fetched only when a row's <details> opens, and only from servers that advertise it (hasDetail).
+    async function loadRunDetail(id) {
+      const r = MS.runs.find((x) => x.run_id === id);
+      const later = "Restart 4321 after active run for live tail";
+      let html = later;
+      if (r && r.hasDetail) {
+        try {
+          const res = await fetch("/api/runs/" + encodeURIComponent(id) + "/detail", { headers: { Authorization: "Bearer " + getToken() } });
+          if (res.ok) {
+            const d = await res.json();
+            const durs = Object.entries(d.stageDurationsMs || {}).map(([k, v]) => `<span>${esc(k)} ${fmtDur(v)}</span>`).join("");
+            html = `<div class="m-meta">${durs}</div>
+              ${d.routeReason ? `<div>route: <bdi dir="auto">${esc(d.routeReason)}</bdi></div>` : ""}
+              ${d.worktreePath ? `<div>worktree: <bdi dir="ltr">${esc(d.worktreePath)}</bdi></div>` : ""}
+              <pre dir="auto">${(d.tailLines || []).length ? esc(d.tailLines.join("\n")) : "No output yet."}</pre>`;
+          } else if (res.status !== 404) html = "Detail unavailable (HTTP " + res.status + ").";
+        } catch { html = "Detail unavailable."; }
+      }
+      MS.det[id] = html;
+      const body = document.querySelector(`#missionRuns [data-det-body="${CSS.escape(id)}"]`);
+      if (body && MS.openDet.has(id)) body.innerHTML = html;
+    }
+
+    function setMissionRuns(runs) {
+      MS.runs = Array.isArray(runs) ? runs : [];
+      renderMissionRuns();
+      MS.openDet.forEach((id) => loadRunDetail(id)); // stream changed: refresh open tails
+      maybeOpenDrawer();
+    }
+
+    function missionAnalyticsRender(k) {
+      const dash = (v, suf = "") => (v === null || v === undefined ? "—" : v + suf);
+      const burn = Object.entries(k.tokenBurnByAgent || {});
+      const tiles = [
+        ["Cycle time p50 / p95", `${fmtDur(k.cycleTime && k.cycleTime.p50)} / ${fmtDur(k.cycleTime && k.cycleTime.p95)}`],
+        ["Human-wait share", dash(k.humanWaitShare, "%")],
+        ["First-pass verify", dash(k.firstPassVerifyRate, "%")],
+        ["Self-heal saves", dash(k.selfHealSaves)],
+      ].map(([l, v]) => `<div class="m-kpi"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join("");
+      const burnHtml = `<div class="m-kpi"><b>${burn.length ? "" : "—"}</b>${burn.map(([a, n]) => `<div class="m-hint">${esc(a)}: ${esc(n)}</div>`).join("")}<span>Token burn by agent</span></div>`;
+      document.getElementById("analyticsBody").innerHTML = tiles + burnHtml;
+    }
+
+    async function loadAnalytics() {
+      try { missionAnalyticsRender((await api("/api/analytics")).kpis || {}); } catch {}
+    }
+
+    function handleStreamFrame(frame) {
+      let ev = "message", data = "";
+      for (const line of frame.split(/\r?\n/)) {
+        if (line.startsWith("event:")) ev = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      if (ev !== "runs" || !data) return;
+      try { setMissionRuns(JSON.parse(data).runs); } catch {}
+    }
+
+    let __mizanStreamTimer = null;
+    async function runStream() {
+      if (__mizanStreamTimer) { clearTimeout(__mizanStreamTimer); __mizanStreamTimer = null; }
+      const tok = getToken();
+      if (!tok) return;
+      try {
+        const res = await fetch("/api/runs/stream", { headers: { Authorization: "Bearer " + tok } });
+        if (res.status === 401 || res.status === 429) {
+          // Stop retrying immediately so stale/rotated tokens never burn auth rate-limit attempts
+          document.getElementById("authModal")?.classList.add("open");
+          return;
+        }
+        if (!res.ok || !res.body) throw new Error("stream " + res.status);
+        const rd = res.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "";
+        for (;;) {
+          const { done, value } = await rd.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let m;
+          while ((m = /\r?\n\r?\n/.exec(buf))) {
+            handleStreamFrame(buf.slice(0, m.index));
+            buf = buf.slice(m.index + m[0].length);
+          }
+        }
+      } catch {}
+      __mizanStreamTimer = setTimeout(runStream, 3000);
+    }
+
+    (function initMissions() {
+      const goalEl = document.getElementById("missionGoal");
+      const msg = document.getElementById("missionMsg");
+      const toggle = document.getElementById("chimeToggle");
+      const paintToggle = () => { toggle.textContent = MS.muted ? "Chime: off" : "Chime: on"; };
+      paintToggle();
+      toggle.addEventListener("click", () => {
+        MS.muted = !MS.muted;
+        localStorage.setItem("mizan_chime_muted", MS.muted ? "1" : "0");
+        paintToggle();
+        if (!MS.muted) chime();
+      });
+      document.getElementById("missionStart").addEventListener("click", async (e) => {
+        const goal = goalEl.value.trim();
+        if (!goal) { msg.textContent = "Enter a goal first."; return; }
+        const sel = document.getElementById("missionProject");
+        const opt = sel.selectedOptions[0];
+        e.target.disabled = true;
+        msg.textContent = "Starting...";
+        try {
+          await api("/api/runs", { method: "POST", body: JSON.stringify({ project: (opt && opt.dataset.name) || "", projectPath: sel.value, goal, autoRunAll: document.getElementById("missionAuto").checked }) });
+          goalEl.value = "";
+          msg.textContent = "";
+          setMissionRuns((await api("/api/runs")).runs);
+        } catch (err) { msg.textContent = err.message; }
+        e.target.disabled = false;
+      });
+      document.getElementById("missionRuns").addEventListener("toggle", (e) => {
+        if (e.target && e.target.id === "missionHistory") { MS.histOpen = e.target.open; return; }
+        const id = e.target && e.target.dataset && e.target.dataset.det;
+        if (!id) return;
+        if (e.target.open) {
+          if (MS.openDet.has(id)) return; // re-render restored it open
+          MS.openDet.add(id);
+          loadRunDetail(id);
+        } else MS.openDet.delete(id);
+      }, true);
+      document.getElementById("missionRuns").addEventListener("click", async (e) => {
+        const o = e.target.closest("[data-open]");
+        if (o) { const r = MS.runs.find((x) => x.run_id === o.dataset.open); if (r) openDrawer(r); return; }
+        const s = e.target.closest("[data-start]");
+        if (s) {
+          s.disabled = true;
+          try { await missionAction(s.dataset.start, "start"); setMissionRuns((await api("/api/runs")).runs); } catch (err) { msg.textContent = err.message; s.disabled = false; }
+        }
+      });
+      const dlg = document.getElementById("interveneDlg");
+      dlg.addEventListener("close", () => setTimeout(maybeOpenDrawer, 300));
+      document.getElementById("intvClose").addEventListener("click", () => dlg.close());
+      document.getElementById("intvLogLink").addEventListener("click", async (e) => {
+        e.preventDefault();
+        const pre = document.getElementById("intvLog");
+        pre.hidden = false;
+        const wid = MS.dlgRun && MS.dlgRun.workerId;
+        if (!wid) { pre.textContent = "No worker log yet for this run."; return; }
+        try { pre.textContent = (await api("/api/missions/logs?id=" + encodeURIComponent(wid))).output || ""; } catch (err) { pre.textContent = err.message; }
+      });
+      dlg.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", async () => {
+        const out = document.getElementById("intvMsg");
+        const act = b.dataset.act;
+        const guidance = document.getElementById("intvGuidance").value.trim().slice(0, 2000);
+        if (act === "inject" && !guidance) { out.textContent = "Type guidance first."; return; }
+        b.disabled = true;
+        try {
+          await missionAction(MS.dlgRun.run_id, act, guidance);
+          dlg.close();
+          setMissionRuns((await api("/api/runs")).runs);
+        } catch (err) { out.textContent = err.message; }
+        b.disabled = false;
+      }));
+      document.getElementById("analyticsPanel").addEventListener("toggle", (e) => {
+        clearInterval(MS.anTimer);
+        MS.anTimer = null;
+        if (e.target.open) { loadAnalytics(); MS.anTimer = setInterval(loadAnalytics, 10000); }
+      });
+      setInterval(tickElapsed, 1000);
+      window.__mizanStartStream = () => {
+        if (!MS.ac && getToken()) runStream();
+      };
+    })();
+
     applyLanguageChrome();
-    refreshState(false);
+    const hadPairHash = /pair=[A-Za-z0-9_-]{8,64}/.test(String(location.hash || ""));
+    consumePairHash().then((paired) => {
+      if (paired) return;
+      if (hadPairHash) return; // pairing failed or needs TOTP; authModal is already open
+      if (getToken()) {
+        refreshState(false);
+        if (typeof window.__mizanStartStream === "function") window.__mizanStartStream();
+      } else {
+        document.getElementById("authModal")?.classList.add("open");
+      }
+    });
     setInterval(() => refreshState(true), 4000);
-    setInterval(refreshSelectedLog, 2000);
+    setInterval(() => {
+      if (!document.getElementById("authModal")?.classList.contains("open")) refreshSelectedLog();
+    }, 2000);
   </script>
 </body>
 </html>

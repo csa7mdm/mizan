@@ -12,21 +12,21 @@ import path from "node:path";
 import readline from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { resolveComponent } from "../ops/paths.mjs";
+import { buildFleetTree, buildMizanTakeoverPayload } from "../ops/super-view-core.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const BRAIN_ROOT = process.env.BRAIN_ROOT || path.resolve(__dirname, "..");
 const OPS_DIR = path.join(BRAIN_ROOT, "ops");
-const SHARED_DIR = process.env.BRAIN_SHARED_COMPONENTS_DIR || "E:\\workspace\\shared-components";
-const SERVER_INFO = { name: "brain-v2-hub-mcp", version: "1.0.0" };
+const SHARED_DIR = resolveComponent("shared-components", { envVar: "BRAIN_SHARED_COMPONENTS_DIR", brainRoot: BRAIN_ROOT });
+const AGENTS_DIR = resolveComponent("agents", { envVar: "BRAIN_AGENTS_DIR", brainRoot: BRAIN_ROOT });
+const SERVER_INFO = { name: "brain-v2-hub-mcp", version: "1.1.0" };
 const PROTOCOL_VERSION = "2024-11-05";
+const INDEX_SCHEMA_VERSION = "2";
+const MAX_CHUNK_CHARS = 600;
 
-const db = new DatabaseSync(":memory:");
-db.exec(`
-  CREATE VIRTUAL TABLE lessons_fts USING fts5(source, tag, body, tokenize='porter unicode61');
-  CREATE VIRTUAL TABLE components_fts USING fts5(section, entry, tokenize='porter unicode61');
-`);
-
+let dbHandle = null;
 let lastIndexSig = "";
 
 function safeRead(p) {
@@ -37,100 +37,429 @@ function safeRead(p) {
   }
 }
 
-function safeStatMtime(p) {
+function safeStatSig(p) {
   try {
-    return fs.statSync(p).mtimeMs;
+    const st = fs.statSync(p);
+    return `${st.mtimeMs}:${st.size}`;
   } catch {
-    return 0;
+    return "0";
   }
 }
 
-function listKnowledgeFiles() {
-  const kbDir = path.join(BRAIN_ROOT, "knowledge");
-  const out = [];
-  for (const dir of [kbDir, path.join(kbDir, "community")]) {
+/**
+ * Arabic orthographic normalization:
+ * fold alef variants -> ا, alef maksura -> ي, teh marbuta -> ه,
+ * and strip diacritics/tashkeel and tatweel.
+ */
+export function normalizeArabic(text) {
+  return String(text || "")
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, "")
+    .replace(/[أإآٱ]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه");
+}
+
+function openHubDatabase() {
+  const publicOnly = process.env.MIZAN_PUBLIC_ONLY === "1";
+  const cacheFile = publicOnly ? ".hub-fts-public.sqlite" : ".hub-fts.sqlite";
+  if (dbHandle && dbHandle.publicOnly === publicOnly) return dbHandle;
+  if (dbHandle) {
     try {
-      if (!fs.existsSync(dir)) continue;
-      for (const f of fs.readdirSync(dir).filter((x) => x.toLowerCase().endsWith(".md")).sort()) {
-        out.push(path.join(dir, f));
-      }
+      dbHandle.conn.close();
     } catch {}
+    dbHandle = null;
+    lastIndexSig = "";
   }
-  return out;
+  const useMemory = process.env.MIZAN_HUB_MEMORY === "1";
+  const target = useMemory
+    ? ":memory:"
+    : process.env.MIZAN_HUB_DB_PATH
+      ? path.resolve(process.env.MIZAN_HUB_DB_PATH)
+      : path.join(OPS_DIR, cacheFile);
+
+  let conn = null;
+  let dbMode = "memory";
+
+  const initConn = (candidate) => {
+    candidate.exec("PRAGMA busy_timeout = 3000;");
+    candidate.exec("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);");
+    const row = candidate.prepare("SELECT v FROM meta WHERE k = 'schema_version'").get();
+    if (!row || row.v !== INDEX_SCHEMA_VERSION) {
+      candidate.exec(`
+        DROP TABLE IF EXISTS lessons_fts;
+        DROP TABLE IF EXISTS components_fts;
+        CREATE VIRTUAL TABLE lessons_fts USING fts5(source, tag, body, norm_body, tokenize='porter unicode61');
+        CREATE VIRTUAL TABLE components_fts USING fts5(section, entry, norm_entry, tokenize='porter unicode61');
+      `);
+      candidate.prepare("INSERT OR REPLACE INTO meta(k, v) VALUES ('schema_version', ?)").run(INDEX_SCHEMA_VERSION);
+      candidate.prepare("DELETE FROM meta WHERE k = 'sig'").run();
+    } else {
+      candidate.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS lessons_fts USING fts5(source, tag, body, norm_body, tokenize='porter unicode61');
+        CREATE VIRTUAL TABLE IF NOT EXISTS components_fts USING fts5(section, entry, norm_entry, tokenize='porter unicode61');
+      `);
+    }
+  };
+
+  if (target !== ":memory:") {
+    try {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      conn = new DatabaseSync(target);
+      initConn(conn);
+      dbMode = "disk";
+    } catch {
+      try { conn?.close(); } catch {}
+      conn = null;
+    }
+  }
+
+  if (!conn) {
+    conn = new DatabaseSync(":memory:");
+    initConn(conn);
+    dbMode = "memory";
+  }
+
+  dbHandle = { conn, dbMode, dbPath: dbMode === "disk" ? target : ":memory:", publicOnly };
+  return dbHandle;
 }
 
-function ensureIndexFresh() {
+export function listKnowledgeFiles(brainRoot = BRAIN_ROOT, publicOnly = process.env.MIZAN_PUBLIC_ONLY === "1") {
+  const kbDir = path.join(brainRoot, "knowledge");
+  if (!fs.existsSync(kbDir)) return [];
+  const files = [];
+  const skipDirs = new Set(["node_modules", "_archive"]);
+
+  function walk(dir, relPrefix) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const full = path.join(dir, entry.name);
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (skipDirs.has(entry.name)) continue;
+        if (publicOnly && (rel === "brand" || rel === "funding")) continue;
+        walk(full, rel);
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
+        files.push({ fullPath: full, relPath: rel });
+      }
+    }
+  }
+
+  walk(kbDir, "");
+  files.sort((a, b) => a.relPath.localeCompare(b.relPath));
+  return files;
+}
+
+function isTableSeparatorRow(trimmed) {
+  return trimmed.startsWith("|") && trimmed.includes("-") && /^\|[\s:|-]+\|$/.test(trimmed);
+}
+
+/**
+ * Chunk Markdown headings + paragraphs + tables (skipping separator rows) + bullets
+ * into clean <=600-char chunks tagged by section heading.
+ */
+export function chunkMarkdown(content, maxChunkChars = MAX_CHUNK_CHARS) {
+  const chunks = [];
+  let section = "General";
+  let buf = "";
+  let inFence = false;
+
+  const flush = () => {
+    const clean = buf.trim();
+    if (clean) chunks.push({ section, body: clean });
+    buf = "";
+  };
+
+  const pushText = (text) => {
+    const clean = text.trim();
+    if (!clean) return;
+    if (clean.length > maxChunkChars) {
+      flush();
+      let rest = clean;
+      while (rest.length > maxChunkChars) {
+        let cut = rest.lastIndexOf(" ", maxChunkChars);
+        if (cut < Math.floor(maxChunkChars * 0.5)) cut = maxChunkChars;
+        const part = rest.slice(0, cut).trim();
+        if (part) chunks.push({ section, body: part });
+        rest = rest.slice(cut).trim();
+      }
+      if (rest) buf = rest;
+      return;
+    }
+    if (!buf) {
+      buf = clean;
+    } else if (buf.length + 1 + clean.length <= maxChunkChars) {
+      buf += "\n" + clean;
+    } else {
+      flush();
+      buf = clean;
+    }
+  };
+
+  for (const rawLine of String(content || "").split(/\r?\n/)) {
+    const t = rawLine.trim();
+    if (t.startsWith("```") || t.startsWith("~~~")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence) {
+      const heading = t.match(/^#{1,6}\s+(.+)$/);
+      if (heading) {
+        flush();
+        section = heading[1].trim();
+        continue;
+      }
+      if (!t) {
+        continue;
+      }
+      if (isTableSeparatorRow(t)) {
+        continue;
+      }
+      if (t.startsWith("- ") || t.startsWith("* ")) {
+        pushText(t.slice(2).trim());
+        continue;
+      }
+    }
+    if (t) pushText(t);
+  }
+  flush();
+  return chunks;
+}
+
+export function ensureIndexFresh() {
+  const { conn: db } = openHubDatabase();
   const lessonsPath = path.join(BRAIN_ROOT, "LESSONS.md");
   const archivePath = path.join(BRAIN_ROOT, "LESSONS-ARCHIVE.md");
-  const catalogPath = path.join(SHARED_DIR, "CATALOG.md");
-  const kbFiles = listKnowledgeFiles();
-  const kbSig = kbFiles.map((p) => `${path.basename(p)}@${safeStatMtime(p)}`).join(",");
-  const sig = `${safeStatMtime(lessonsPath)}:${safeStatMtime(archivePath)}:${safeStatMtime(catalogPath)}:${kbSig}`;
-  if (sig === lastIndexSig) return;
-  lastIndexSig = sig;
+  const catalogPath = SHARED_DIR ? path.join(SHARED_DIR, "CATALOG.md") : null;
+  const toolsPath = SHARED_DIR ? path.join(SHARED_DIR, "inventory", "TOOLS.md") : null;
+  const agentsCatalogPath = AGENTS_DIR ? path.join(AGENTS_DIR, "CATALOG.md") : null;
+  const publicOnly = process.env.MIZAN_PUBLIC_ONLY === "1";
+  const kbFiles = listKnowledgeFiles(BRAIN_ROOT, publicOnly);
+  const kbSig = kbFiles.map((k) => `${k.relPath}@${safeStatSig(k.fullPath)}`).join(",");
+  const sig = [
+    INDEX_SCHEMA_VERSION,
+    publicOnly ? "1" : "0",
+    SHARED_DIR || "",
+    AGENTS_DIR || "",
+    safeStatSig(lessonsPath),
+    safeStatSig(archivePath),
+    catalogPath ? safeStatSig(catalogPath) : "0",
+    toolsPath ? safeStatSig(toolsPath) : "0",
+    agentsCatalogPath ? safeStatSig(agentsCatalogPath) : "0",
+    kbSig,
+  ].join("|");
 
-  db.exec("DELETE FROM lessons_fts; DELETE FROM components_fts;");
-  const insLesson = db.prepare("INSERT INTO lessons_fts(source, tag, body) VALUES (?, ?, ?)");
-  for (const [src, filePath] of [["active", lessonsPath], ["archive", archivePath]]) {
-    for (const line of safeRead(filePath).split(/\r?\n/)) {
-      const m = line.trim().match(/^-\s+\[([^\]]+)\]\s+(.+)$/);
-      if (m) insLesson.run(src, m[1], m[2]);
-    }
+  if (sig === lastIndexSig) {
+    return { rebuilt: false, cacheHit: true, kbCount: kbFiles.length };
   }
-  for (const kbPath of kbFiles) {
-    const src = `kb:${path.basename(kbPath, ".md").toLowerCase()}`;
-    let section = "General";
-    for (const line of safeRead(kbPath).split(/\r?\n/)) {
-      const t = line.trim();
-      if (t.startsWith("#")) {
-        section = t.replace(/^#+\s*/, "");
-      } else if (t.startsWith("- ")) {
-        insLesson.run(src, section, t.slice(2).trim());
+
+  const metaSig = db.prepare("SELECT v FROM meta WHERE k = 'sig'").get();
+  if (metaSig && metaSig.v === sig) {
+    lastIndexSig = sig;
+    return { rebuilt: false, cacheHit: true, kbCount: kbFiles.length };
+  }
+
+  const prevBuildRow = db.prepare("SELECT v FROM meta WHERE k = 'build_count'").get();
+  const nextBuildCount = String((Number(prevBuildRow?.v) || 0) + 1);
+
+  db.exec("BEGIN IMMEDIATE;");
+  try {
+    db.exec("DELETE FROM lessons_fts; DELETE FROM components_fts;");
+    const insLesson = db.prepare("INSERT INTO lessons_fts(source, tag, body, norm_body) VALUES (?, ?, ?, ?)");
+
+    for (const [src, filePath] of [["active", lessonsPath], ["archive", archivePath]]) {
+      for (const line of safeRead(filePath).split(/\r?\n/)) {
+        const m = line.trim().match(/^-\s+\[([^\]]+)\]\s+(.+)$/);
+        if (m) insLesson.run(src, m[1], m[2], normalizeArabic(`${m[1]} ${m[2]}`));
       }
     }
+
+    for (const kb of kbFiles) {
+      const relNoExt = kb.relPath.replace(/\.md$/i, "");
+      const src = `kb:${relNoExt.toLowerCase()}`;
+      for (const chunk of chunkMarkdown(safeRead(kb.fullPath), MAX_CHUNK_CHARS)) {
+        insLesson.run(src, chunk.section, chunk.body, normalizeArabic(`${chunk.section} ${chunk.body}`));
+      }
+    }
+
+    if (SHARED_DIR) {
+      const insComp = db.prepare("INSERT INTO components_fts(section, entry, norm_entry) VALUES (?, ?, ?)");
+      let section = "General";
+      for (const line of safeRead(catalogPath).split(/\r?\n/)) {
+        const t = line.trim();
+        if (t.startsWith("#")) {
+          section = t.replace(/^#+\s*/, "");
+        } else if (t.startsWith("-") || (t.startsWith("|") && !isTableSeparatorRow(t) && !t.toLowerCase().startsWith("| name"))) {
+          insComp.run(section, t, normalizeArabic(`${section} ${t}`));
+        }
+      }
+      let toolHeading = "General";
+      for (const line of safeRead(toolsPath).split(/\r?\n/)) {
+        const t = line.trim();
+        if (t.startsWith("#")) {
+          toolHeading = t.replace(/^#+\s*/, "");
+        } else if (t.startsWith("- ")) {
+          const sec = `tools/${toolHeading}`;
+          insComp.run(sec, t, normalizeArabic(`${sec} ${t}`));
+        }
+      }
+    }
+
+    if (agentsCatalogPath && fs.existsSync(agentsCatalogPath)) {
+      const insComp = db.prepare("INSERT INTO components_fts(section, entry, norm_entry) VALUES (?, ?, ?)");
+      let section = "Agents";
+      for (const line of safeRead(agentsCatalogPath).split(/\r?\n/)) {
+        const t = line.trim();
+        if (t.startsWith("#")) {
+          section = `agents/${t.replace(/^#+\s*/, "")}`;
+        } else if (t.startsWith("-") || (t.startsWith("|") && !isTableSeparatorRow(t) && !t.toLowerCase().startsWith("| name"))) {
+          insComp.run(section, t, normalizeArabic(`${section} ${t}`));
+        }
+      }
+    }
+
+    const upsertMeta = db.prepare("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)");
+    upsertMeta.run("sig", sig);
+    upsertMeta.run("kb_count", String(kbFiles.length));
+    upsertMeta.run("build_count", nextBuildCount);
+    upsertMeta.run("built_at", new Date().toISOString());
+    db.exec("COMMIT;");
+    lastIndexSig = sig;
+  } catch (err) {
+    try { db.exec("ROLLBACK;"); } catch {}
+    throw err;
   }
 
-  const insComp = db.prepare("INSERT INTO components_fts(section, entry) VALUES (?, ?)");
-  let section = "General";
-  for (const line of safeRead(catalogPath).split(/\r?\n/)) {
-    const t = line.trim();
-    if (t.startsWith("#")) {
-      section = t.replace(/^#+\s*/, "");
-    } else if (t.startsWith("-") || (t.startsWith("|") && !t.startsWith("|---") && !t.toLowerCase().startsWith("| name"))) {
-      insComp.run(section, t);
-    }
-  }
+  return { rebuilt: true, cacheHit: false, kbCount: kbFiles.length };
 }
 
-function sanitizeFtsQuery(q) {
-  const terms = String(q || "")
+function extractQueryTerms(q) {
+  return normalizeArabic(String(q || ""))
     .replace(/[^\p{L}\p{N}_-]+/gu, " ")
     .trim()
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 8);
-  return terms.map((t) => `"${t}"*`).join(" OR ");
 }
 
-function searchLessons(query, limit = 5) {
-  ensureIndexFresh();
-  const cap = Math.max(1, Math.min(20, Number(limit) || 5));
-  const fts = sanitizeFtsQuery(query);
-  if (!fts) return { hits: [], note: "Empty query" };
-  const rows = db
-    .prepare("SELECT source, tag, body, bm25(lessons_fts) AS rank FROM lessons_fts WHERE lessons_fts MATCH ? ORDER BY rank LIMIT ?")
-    .all(fts, cap);
-  return { count: rows.length, hits: rows };
+function queryFtsWithFallback(table, selectCols, terms, cap) {
+  if (!terms.length) return [];
+  const { conn: db } = openHubDatabase();
+  const stmt = db.prepare(
+    `SELECT rowid, ${selectCols}, bm25(${table}) AS rank FROM ${table} WHERE ${table} MATCH ? ORDER BY rank LIMIT ?`,
+  );
+  const andExpr = terms.map((t) => `"${t}"*`).join(" AND ");
+  const andRows = stmt.all(andExpr, cap);
+  if (andRows.length >= cap || terms.length === 1) {
+    return andRows.map(({ rowid: _rowid, ...rest }) => rest);
+  }
+  const seen = new Set(andRows.map((r) => r.rowid));
+  const orExpr = terms.map((t) => `"${t}"*`).join(" OR ");
+  const orRows = stmt.all(orExpr, cap * 2);
+  const merged = [...andRows];
+  for (const r of orRows) {
+    if (seen.has(r.rowid)) continue;
+    seen.add(r.rowid);
+    merged.push(r);
+    if (merged.length >= cap) break;
+  }
+  return merged.map(({ rowid: _rowid, ...rest }) => rest);
 }
 
-function searchComponents(query, limit = 5) {
+/**
+ * Pluggable Vector Adapter Interface (Default = "none" / pure FTS5, fail-safe fallback).
+ */
+export async function maybeBlendVectorHits(ftsHits, query, cap = 5, opts = {}) {
+  const provider = String(opts.provider ?? process.env.MIZAN_VECTOR_PROVIDER ?? "none")
+    .trim()
+    .toLowerCase();
+  if (!provider || provider === "none") return ftsHits;
+  const timeoutMs = Math.max(100, Math.min(5000, Number(opts.timeoutMs ?? process.env.MIZAN_VECTOR_TIMEOUT_MS ?? 800)));
+
+  try {
+    let vecHits = [];
+    if (provider === "sqlite-vec") {
+      const vecPath = opts.sqliteVecPath || process.env.MIZAN_SQLITE_VEC_PATH || "";
+      if (!vecPath || !fs.existsSync(vecPath)) return ftsHits;
+      return ftsHits;
+    } else if (provider === "cloudflare-bge") {
+      const endpoint = opts.endpoint || process.env.MIZAN_CF_VECTOR_URL || "";
+      const token = opts.token || process.env.MIZAN_CF_API_TOKEN || "";
+      if (!endpoint || !token) return ftsHits;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ query: String(query || ""), topK: cap }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) return ftsHits;
+      const data = await res.json();
+      vecHits = Array.isArray(data?.hits) ? data.hits : [];
+    } else if (provider === "qdrant") {
+      const endpoint = opts.endpoint || process.env.MIZAN_QDRANT_URL || "";
+      if (!endpoint) return ftsHits;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: String(query || ""), limit: cap }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) return ftsHits;
+      const data = await res.json();
+      vecHits = Array.isArray(data?.result) ? data.result : Array.isArray(data?.hits) ? data.hits : [];
+    } else {
+      return ftsHits;
+    }
+
+    if (!vecHits.length) return ftsHits;
+    const out = [...ftsHits];
+    const seen = new Set(out.map((h) => `${h.source}|${h.tag}|${h.body}`));
+    for (const vh of vecHits) {
+      if (!vh || typeof vh.body !== "string") continue;
+      const item = {
+        source: String(vh.source || `vec:${provider}`),
+        tag: String(vh.tag || "vector"),
+        body: vh.body,
+        rank: typeof vh.score === "number" ? -vh.score : 0,
+      };
+      const key = `${item.source}|${item.tag}|${item.body}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+      if (out.length >= cap) break;
+    }
+    return out.slice(0, cap);
+  } catch {
+    return ftsHits;
+  }
+}
+
+export async function searchLessons(query, limit = 5) {
   ensureIndexFresh();
   const cap = Math.max(1, Math.min(20, Number(limit) || 5));
-  const fts = sanitizeFtsQuery(query);
-  if (!fts) return { hits: [], note: "Empty query" };
-  const rows = db
-    .prepare("SELECT section, entry, bm25(components_fts) AS rank FROM components_fts WHERE components_fts MATCH ? ORDER BY rank LIMIT ?")
-    .all(fts, cap);
+  const terms = extractQueryTerms(query);
+  if (!terms.length) return { count: 0, hits: [], note: "Empty query" };
+  const publicOnly = process.env.MIZAN_PUBLIC_ONLY === "1";
+  const ftsHits = queryFtsWithFallback("lessons_fts", "source, tag, body", terms, cap);
+  let hits = await maybeBlendVectorHits(ftsHits, query, cap);
+  if (publicOnly) {
+    hits = hits.filter((h) => !/^kb:(brand|funding)(\/|$)/i.test(String(h.source || "")));
+  }
+  return { count: hits.length, hits };
+}
+
+export function searchComponents(query, limit = 5) {
+  ensureIndexFresh();
+  const cap = Math.max(1, Math.min(20, Number(limit) || 5));
+  const terms = extractQueryTerms(query);
+  if (!terms.length) return { count: 0, catalogDir: SHARED_DIR, hits: [], note: "Empty query" };
+  const rows = queryFtsWithFallback("components_fts", "section, entry", terms, cap);
   return { count: rows.length, catalogDir: SHARED_DIR, hits: rows };
 }
 
@@ -167,7 +496,7 @@ function maybeSendPushAlert(entry) {
     fetch(url, {
       method: "POST",
       headers: { "Content-Type": "text/plain; charset=utf-8", Title: `Brain v2 Decision: ${entry.id}` },
-      body: `[${entry.project}] ${entry.title} — Open Action Center via Tailscale to approve.`,
+      body: `[${entry.project}] ${entry.title}. Open Action Center via Tailscale to approve.`,
     }).catch(() => {});
   } catch {
     // non-fatal
@@ -223,7 +552,7 @@ const TOOLS = [
   },
   {
     name: "brain_search_components",
-    description: "Search shared-components/CATALOG.md (FTS5) before designing a new reusable module.",
+    description: "Search shared-components/CATALOG.md and inventory/TOOLS.md (FTS5) for reusable components and custom tools before building something new.",
     inputSchema: {
       type: "object",
       properties: {
@@ -259,17 +588,33 @@ function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");
 }
 
-function handleRequest(req) {
+async function handleRequest(req) {
   const { id, method, params } = req;
   if (method === "notifications/initialized") return;
 
-  if (method === "initialize") {
+  if (method === "server/discover") {
     send({
       jsonrpc: "2.0",
       id,
       result: {
-        protocolVersion: PROTOCOL_VERSION,
-        capabilities: { tools: {} },
+        protocolVersion: "2026-07-28",
+        stateless: true,
+        serverInfo: SERVER_INFO,
+        capabilities: { tools: { listChanged: false }, prompts: { listChanged: false } },
+        _meta: { ttlMs: 60000, cacheScope: "workspace" },
+      },
+    });
+    return;
+  }
+
+  if (method === "initialize") {
+    const requested = params?.protocolVersion;
+    send({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: requested === "2026-07-28" ? "2026-07-28" : PROTOCOL_VERSION,
+        capabilities: { tools: {}, prompts: {} },
         serverInfo: SERVER_INFO,
       },
     });
@@ -277,7 +622,67 @@ function handleRequest(req) {
   }
 
   if (method === "tools/list") {
-    send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+    send({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        tools: TOOLS,
+        _meta: { ttlMs: 60000, cacheScope: "workspace" },
+      },
+    });
+    return;
+  }
+
+  if (method === "prompts/list") {
+    send({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        prompts: [
+          {
+            name: "mizan_takeover",
+            description: "Activate Mizan Persona Takeover mode directly in chat/mobile sessions (0 extra tool-prefix tokens).",
+            arguments: [{ name: "lang", description: "ar (default) or en", required: false }],
+          },
+        ],
+      },
+    });
+    return;
+  }
+
+  if (method === "prompts/get") {
+    if (params?.name === "mizan_takeover") {
+      const fleet = (() => { try { return JSON.parse(safeRead(path.join(OPS_DIR, "FLEET-STATUS.json")) || "{}"); } catch { return { agents: [] }; } })();
+      const portfolio = (() => { try { return JSON.parse(safeRead(path.join(OPS_DIR, "PORTFOLIO.json")) || "{}"); } catch { return { cards: [] }; } })();
+      const decisions = (() => { try { return JSON.parse(safeRead(path.join(OPS_DIR, "DECISION-QUEUE.json")) || "{}"); } catch { return { items: [] }; } })();
+      const directives = (() => { try { return JSON.parse(safeRead(path.join(OPS_DIR, "DIRECTIVES.json")) || "{}"); } catch { return { activeBroadcast: null }; } })();
+      const tree = buildFleetTree({ fleet, portfolio, depth: 2 });
+      const payload = buildMizanTakeoverPayload({
+        tree,
+        fleet,
+        decisions,
+        activeBroadcast: directives.activeBroadcast || null,
+        lang: params?.arguments?.lang === "en" ? "en" : "ar",
+      });
+      send({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          description: "Mizan Persona Takeover contract + live fleet snapshot",
+          messages: [
+            {
+              role: "user",
+              content: {
+                type: "text",
+                text: `${payload.personaContract}\n\nLIVE SNAPSHOT:\n${JSON.stringify(payload.liveSnapshot, null, 2)}`,
+              },
+            },
+          ],
+        },
+      });
+      return;
+    }
+    send({ jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown prompt: ${params?.name}` } });
     return;
   }
 
@@ -286,7 +691,7 @@ function handleRequest(req) {
     const args = params?.arguments || {};
     try {
       let data;
-      if (name === "brain_search_lessons") data = searchLessons(args.query, args.limit);
+      if (name === "brain_search_lessons") data = await searchLessons(args.query, args.limit);
       else if (name === "brain_search_components") data = searchComponents(args.query, args.limit);
       else if (name === "brain_get_ops_state") data = getOpsState();
       else if (name === "brain_log_decision") data = logDecision(args);
@@ -312,13 +717,31 @@ function handleRequest(req) {
   }
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on("line", (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
+function isEntrypoint() {
+  if (!process.argv[1]) return false;
   try {
-    handleRequest(JSON.parse(trimmed));
-  } catch (err) {
-    send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+    const a = fs.realpathSync(path.resolve(process.argv[1]));
+    const b = fs.realpathSync(__filename);
+    return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch {
+    return path.resolve(process.argv[1]).toLowerCase() === __filename.toLowerCase();
   }
-});
+}
+
+if (isEntrypoint()) {
+  try {
+    ensureIndexFresh();
+  } catch {
+    // Non-fatal: individual tool calls retry index freshness.
+  }
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on("line", (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    try {
+      void handleRequest(JSON.parse(trimmed));
+    } catch {
+      send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+    }
+  });
+}

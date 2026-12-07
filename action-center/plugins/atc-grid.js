@@ -25,7 +25,7 @@
     return `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
         <div>
-          <strong style="font-size:15px">${isAr ? "برج المراقبة (Air-Traffic Ops Grid)" : "Air-Traffic Ops — Multi-Project Radar"}</strong>
+          <strong style="font-size:15px">${isAr ? "برج المراقبة (Air-Traffic Ops Grid)" : "Air-Traffic Ops: Multi-Project Radar"}</strong>
           <span class="badge b-blue" style="margin-inline-start:6px">${projects.length} ${isAr ? "مشاريع" : "Projects"}</span>
           <span class="badge ${totalActive ? "b-green" : "b-muted"}">${totalActive} ${isAr ? "وكيل شغال" : "Active Agents"}</span>
           ${totalWts ? `<span class="badge b-purple">${totalWts} Worktrees</span>` : ""}
