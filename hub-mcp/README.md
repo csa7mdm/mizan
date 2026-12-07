@@ -17,6 +17,8 @@ node "$env:USERPROFILE\.claude\brain\hub-mcp\connect.mjs" --status
 ```
 Optional flags: `--agents claude,opencode,codex,cursor`, `--remove`, `--json`.
 
+The Action Center Switchboard can toggle remote MCP servers you have already configured in OpenCode's global `~/.config/opencode/opencode.json`. To connect only when needed, add the server with `"disabled": true` (or `"enabled": false` in legacy config), turn it on in the Switchboard, then start a new OpenCode session. OpenCode connects directly to the remote server and sends the arguments of any tools you call. Use OpenCode's own settings for JSONC and project configuration.
+
 ## Remote Streamable HTTP MCP (ChatGPT / Claude Mobile)
 `action-center/server.mjs` exposes `/mcp` (Streamable HTTP MCP, protected by Bearer token from `ops/.ac-token`, restricted to **5 safe Control-Plane tools** with zero shell execution):
 - `brain_fleet_status`

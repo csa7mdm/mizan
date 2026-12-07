@@ -11,19 +11,21 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { runInspection } from "./system-optimizer.mjs";
+import { readOpenCodeMcp, runInspection } from "./system-optimizer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BRAIN_ROOT = path.resolve(__dirname, "..");
+const MCP_NAME = /^[a-zA-Z0-9._-]+$/;
 
 function readJsonSafe(p, fallback = null) {
   try { return JSON.parse(fs.readFileSync(p, "utf8").replace(/^\uFEFF/, "")); } catch { return fallback; }
 }
 
-function writeJsonAtomic(filePath, obj) {
+function writeJsonAtomic(filePath, obj, mode) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + "\n", "utf8");
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + "\n", { encoding: "utf8", mode });
+  if (mode !== undefined) fs.chmodSync(tmp, mode);
   fs.renameSync(tmp, filePath);
 }
 
@@ -39,6 +41,41 @@ function mcpConfigPathFor(agent, homeDir) {
     case "codex": return { format: "toml", path: path.join(homeDir, ".codex", "config.toml") };
     default: return null;
   }
+}
+
+function openCodeRemoteMcps({ configPath, servers, nestedServers, flatServers }) {
+  // Keep the toggle limited to the global JSON file Mizan already inspects.
+  if (!servers || fs.existsSync(`${configPath}c`) || !fs.lstatSync(configPath, { throwIfNoEntry: false })?.isFile()) return [];
+
+  const mcps = [];
+  for (const [name, server] of Object.entries(servers)) {
+    if (!MCP_NAME.test(name) || server?.type !== "remote" || typeof server.url !== "string") continue;
+    const nested = nestedServers && Object.hasOwn(nestedServers, name);
+    if (nested && Object.hasOwn(flatServers, name)) continue;
+    const hasEnabled = Object.hasOwn(server, "enabled");
+    const hasDisabled = Object.hasOwn(server, "disabled");
+    if (hasEnabled && hasDisabled) continue;
+    const flag = hasDisabled || (!hasEnabled && nested) ? "disabled" : "enabled";
+    if (Object.hasOwn(server, flag) && typeof server[flag] !== "boolean") continue;
+    const enabled = flag === "disabled" ? server.disabled !== true : server.enabled !== false;
+    mcps.push({ name, enabled, flag, server });
+  }
+  return mcps;
+}
+
+function toggleOpenCodeMcp({ homeDir, mcp, enabled }) {
+  if (typeof enabled !== "boolean") return { ok: false, error: "OpenCode MCP toggle requires a boolean enabled value" };
+  const config = readOpenCodeMcp(homeDir);
+  const entry = openCodeRemoteMcps(config).find(({ name }) => name === mcp);
+  if (!entry) return { ok: false, error: `No editable OpenCode remote MCP named ${mcp}` };
+
+  const changed = entry.enabled !== enabled;
+  if (changed) {
+    entry.server[entry.flag] = entry.flag === "disabled" ? !enabled : enabled;
+    const mode = fs.statSync(config.configPath).mode & 0o777;
+    writeJsonAtomic(config.configPath, config.config, mode);
+  }
+  return { ok: true, changed, agent: "opencode", mcp, enabled };
 }
 
 function readSkillUsage(brainRoot) {
@@ -76,6 +113,9 @@ export function getSwitchboardState({ homeDir = os.homedir(), brainRoot = BRAIN_
     const disabled = disabledNames.map((name) => ({ name, enabled: false }));
     mcpMatrix[agentId] = [...active, ...disabled].sort((a, b) => a.name.localeCompare(b.name));
   }
+  mcpMatrix.opencode = openCodeRemoteMcps(readOpenCodeMcp(homeDir))
+    .map(({ name, enabled }) => ({ name, enabled }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 
   // Build unified Skills catalog (active in 03-PERSONALIZED-SKILLS + archived in _archive/disabled-skills)
   const activeSkillsDir = path.join(brainRoot, "03-PERSONALIZED-SKILLS");
@@ -127,8 +167,11 @@ export function getSwitchboardState({ homeDir = os.homedir(), brainRoot = BRAIN_
 export function toggleMcp({ agent, mcp, enabled, homeDir = os.homedir(), brainRoot = BRAIN_ROOT }) {
   const safeAgent = String(agent || "").trim();
   const safeMcp = String(mcp || "").trim();
-  if (!safeAgent || !safeMcp || !/^[a-zA-Z0-9._-]+$/.test(safeMcp)) {
+  if (!safeAgent || !safeMcp || !MCP_NAME.test(safeMcp)) {
     throw new Error("Invalid agent or MCP name");
+  }
+  if (safeAgent === "opencode") {
+    return toggleOpenCodeMcp({ homeDir, mcp: safeMcp, enabled });
   }
   const target = mcpConfigPathFor(safeAgent, homeDir);
   if (!target) throw new Error(`Unsupported agent for MCP toggle: ${safeAgent}`);

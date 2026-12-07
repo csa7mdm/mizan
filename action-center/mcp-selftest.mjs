@@ -122,8 +122,102 @@ async function testConnectScript() {
   }
 }
 
+async function testOpenCodeSwitchboard({ port, headers, home }) {
+  const reqPath = "/api/mcps/toggle";
+  const state = () => rawHttpRequest({ port, headers, reqPath: "/api/optimizer/state" });
+  const configPath = path.join(home, ".config", "opencode", "opencode.json");
+  assert.deepEqual((await state()).json.mcpMatrix.opencode, []);
+  assert.equal(fs.existsSync(configPath), false);
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+
+  const docs = { type: "remote", url: "https://docs.example.invalid/mcp", oauth: false, timeout: 5000 };
+  const local = { type: "local", command: ["node", "tool.mjs"] };
+  const before = { permissions: [{ action: "tool.use", effect: "ask", resource: "docs*" }] };
+  const toggle = (enabled, mcp = "docs", requestHeaders = headers, agent = "opencode") => rawHttpRequest({
+    port, headers: requestHeaders, reqPath, method: "POST", body: { agent, mcp, enabled },
+  });
+  const read = () => JSON.parse(fs.readFileSync(configPath, "utf8"));
+
+  for (const nested of [true, false]) {
+    const flag = nested ? "disabled" : "enabled";
+    const servers = { docs: { ...docs, [flag]: nested }, local };
+    const config = { ...before, mcp: nested ? { timeout: 6000, servers } : servers };
+    fs.writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 });
+    assert.deepEqual((await state()).json.mcpMatrix.opencode, [{ name: "docs", enabled: false }]);
+
+    const wrongToken = `Bearer ${"x".repeat(headers.Authorization.length - "Bearer ".length)}`;
+    assert.equal((await toggle(true, "docs", {})).status, 401);
+    assert.equal((await toggle(true, "docs", { ...headers, Authorization: wrongToken })).status, 401);
+    assert.equal((await toggle(true, "docs", { ...headers, Host: "other.invalid" })).status, 403);
+    assert.equal((await toggle(true, "docs", { ...headers, Origin: "https://other.invalid" })).status, 403);
+    assert.equal((await toggle("false")).status, 400);
+    assert.equal((await toggle("false", "docs", headers, " opencode ")).status, 400);
+    assert.equal((await toggle(true, "local")).status, 400);
+    assert.deepEqual(read(), config);
+
+    const on = await toggle(true);
+    assert.equal(on.status, 200);
+    assert.equal(on.json.changed, true);
+    assert.deepEqual(on.json.state.mcpMatrix.opencode, [{ name: "docs", enabled: true }]);
+    servers.docs[flag] = !nested;
+    assert.deepEqual(read(), config);
+    assert.equal((await toggle(true)).json.changed, false);
+
+    const off = await toggle(false);
+    assert.equal(off.status, 200);
+    assert.equal(off.json.changed, true);
+    assert.deepEqual(off.json.state.mcpMatrix.opencode, [{ name: "docs", enabled: false }]);
+    servers.docs[flag] = nested;
+    assert.deepEqual(read(), config);
+    if (process.platform !== "win32") assert.equal(fs.statSync(configPath).mode & 0o777, 0o600);
+  }
+
+  const mixed = { mcp: { docs: { ...docs, enabled: false }, servers: { other: { ...docs, disabled: true } } } };
+  fs.writeFileSync(configPath, JSON.stringify(mixed));
+  const on = await toggle(true);
+  assert.equal(on.status, 200);
+  assert.deepEqual(on.json.state.mcpMatrix.opencode, [{ name: "docs", enabled: true }, { name: "other", enabled: false }]);
+  mixed.mcp.docs.enabled = true;
+  assert.deepEqual(read(), mixed);
+}
+
+async function testLegacyMcpToggles({ port, headers, home }) {
+  const docServer = { url: "https://docs.example.invalid/mcp" };
+  const cursorConfig = path.join(home, ".cursor", "mcp.json");
+  const codexConfig = path.join(home, ".codex", "config.toml");
+  fs.mkdirSync(path.dirname(cursorConfig), { recursive: true });
+  fs.mkdirSync(path.dirname(codexConfig), { recursive: true });
+  fs.writeFileSync(cursorConfig, JSON.stringify({ mcpServers: { docs: docServer } }));
+  fs.writeFileSync(codexConfig, `[mcp_servers.docs]\nurl = "${docServer.url}"\n`);
+
+  const request = (agent, enabled, requestHeaders = headers) => rawHttpRequest({
+    port,
+    headers: requestHeaders,
+    reqPath: "/api/mcps/toggle",
+    method: "POST",
+    body: { agent, mcp: "docs", enabled },
+  });
+  const tokenHeader = { "x-brain-token": headers.Authorization.slice("Bearer ".length) };
+  for (const agent of ["cursor", "codex"]) {
+    const off = await request(agent, undefined, tokenHeader);
+    assert.equal(off.status, 200);
+    assert.equal(off.json.changed, true);
+    assert.deepEqual(off.json.state.mcpMatrix[agent], [{ name: "docs", enabled: false }]);
+    const on = await request(agent, "false");
+    assert.equal(on.status, 200);
+    assert.equal(on.json.changed, true);
+    assert.deepEqual(on.json.state.mcpMatrix[agent], [{ name: "docs", enabled: true }]);
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(cursorConfig, "utf8")).mcpServers.docs, docServer);
+  assert.ok(fs.readFileSync(codexConfig, "utf8").includes(`[mcp_servers.docs]\nurl = "${docServer.url}"`));
+  const unsupported = await request("unsupported", true);
+  assert.equal(unsupported.status, 500);
+  assert.equal(unsupported.json.error, "Unsupported agent for MCP toggle: unsupported");
+}
+
 async function testRemoteMcpEndpoint() {
   const tmpBrain = makeTmpDir("brain-mcp-http-test-");
+  const tmpHome = path.join(tmpBrain, "home");
   const opsDir = path.join(tmpBrain, "ops");
   fs.mkdirSync(opsDir, { recursive: true });
 
@@ -174,7 +268,7 @@ async function testRemoteMcpEndpoint() {
   );
 
   const proc = spawn(process.execPath, [SERVER_SCRIPT], {
-    env: { ...process.env, BRAIN_ROOT: tmpBrain, BRAIN_AC_PORT: "0", BRAIN_AC_ALLOWED_HOSTS: "brain.example.com" },
+    env: { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome, BRAIN_ROOT: tmpBrain, BRAIN_AC_PORT: "0", BRAIN_AC_ALLOWED_HOSTS: "brain.example.com" },
     stdio: ["ignore", "pipe", "pipe"],
   });
 
@@ -201,6 +295,8 @@ async function testRemoteMcpEndpoint() {
     const token = fs.readFileSync(path.join(opsDir, ".ac-token"), "utf8").trim();
     assert.ok(token.length >= 32, "Expected generated Bearer token");
     const authHeaders = { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json" };
+    await testOpenCodeSwitchboard({ port, headers: authHeaders, home: tmpHome });
+    await testLegacyMcpToggles({ port, headers: authHeaders, home: tmpHome });
 
     // 1. Auth & security guards
     const noAuth = await rawHttpRequest({ port, method: "POST", body: { jsonrpc: "2.0", id: 1, method: "tools/list" } });
