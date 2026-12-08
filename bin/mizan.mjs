@@ -228,6 +228,8 @@ if (cmd === "start") {
   process.exit(runNode("action-center/testing-squad.mjs", rest));
 } else if (cmd === "doctor") {
   process.exit(runNode("ops/doctor.mjs", rest));
+} else if (cmd === "daemon") {
+  process.exit(runNode("ops/daemon.mjs", rest));
 } else if (cmd === "performance") {
   const pyBin = process.platform === "win32" ? "python" : "python3";
   const mapped = [...rest];
@@ -265,6 +267,8 @@ if (cmd === "start") {
     ["action-center/mcp-selftest.mjs"],
   ];
   const nodeTestFiles = [
+    "ops/daemon.test.mjs",
+    "ops/surface-protocol.test.mjs",
     "ops/doctor.test.mjs",
     "ops/session-hook-selftest.mjs",
     "ops/session-hook.test.mjs",
@@ -314,6 +318,7 @@ if (cmd === "start") {
       "  mizan update [--channel stable|lab] [--check] Check/backup/verify Mizan releases (Blue-Green + SHA-256)\n" +
       "  mizan qa [--report <file>] [--json] Run isolated 6-pillar Testing Squad (Playwright E2E, RTL, WCAG, Stress, OWASP Fuzz)\n" +
       "  mizan doctor [--json]      Run environment/health checks (JSON with --json for CI)\n" +
+      "  mizan daemon <render|install|uninstall|status> Manage headless OS service (systemd/launchd/schtasks)\n" +
       "  mizan performance [--tasks dag.json] Run 0-token Rust mizan-dag + 0/1 Knapsack Diamond planner\n" +
       "  mizan sync-feed [--source] Sync Ed25519-signed community lessons into knowledge/community/\n" +
       "  mizan distill [flags]      Run Fail-Closed Privacy Distiller (--preview/--sign/--verify/--scan-md)\n" +

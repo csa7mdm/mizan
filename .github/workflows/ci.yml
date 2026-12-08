@@ -40,6 +40,12 @@ jobs:
         if: hashFiles('feed/lessons/*.json') != ''
         run: node ops/feed-sync.mjs --source feed/lessons
 
+      - name: Run headless daemon, Surface Protocol v1 & doctor unit tests
+        run: node --test ops/daemon.test.mjs ops/surface-protocol.test.mjs ops/doctor.test.mjs
+
+      - name: Verify bare-metal daemon portability (dry-run install)
+        run: node bin/mizan.mjs daemon install --os linux --port 4321 --dry-run --json
+
       - name: Verify bootstrap.sh syntax (macOS/Linux)
         if: runner.os != 'Windows'
         run: bash -n bootstrap.sh
