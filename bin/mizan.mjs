@@ -6,6 +6,7 @@
  *   mizan connect [args...]    Auto-connect hub-mcp across Claude Code, OpenCode, Codex, Cursor
  *   mizan sync-feed [args...]  Sync Ed25519-signed community knowledge feed
  *   mizan distill [args...]    Run fail-closed Privacy Distiller (--preview/--sign/--verify/--scan-md)
+ *   mizan doctor [--json]      Run environment/health checks (JSON with --json for CI)
  *   mizan test                 Run all isolated selftest suites
  */
 
@@ -225,6 +226,8 @@ if (cmd === "start") {
   process.exit(runNode("ops/mizan-update.mjs", rest));
 } else if (cmd === "qa") {
   process.exit(runNode("action-center/testing-squad.mjs", rest));
+} else if (cmd === "doctor") {
+  process.exit(runNode("ops/doctor.mjs", rest));
 } else if (cmd === "performance") {
   const pyBin = process.platform === "win32" ? "python" : "python3";
   const mapped = [...rest];
@@ -262,6 +265,7 @@ if (cmd === "start") {
     ["action-center/mcp-selftest.mjs"],
   ];
   const nodeTestFiles = [
+    "ops/doctor.test.mjs",
     "ops/session-hook-selftest.mjs",
     "ops/session-hook.test.mjs",
     "ops/waves-1-2-selftest.mjs",
@@ -309,6 +313,7 @@ if (cmd === "start") {
       "  mizan verify [repo] [--fast|--full] Run repo ops/verify.mjs or standalone mizan-verify + mizan.event.v1\n" +
       "  mizan update [--channel stable|lab] [--check] Check/backup/verify Mizan releases (Blue-Green + SHA-256)\n" +
       "  mizan qa [--report <file>] [--json] Run isolated 6-pillar Testing Squad (Playwright E2E, RTL, WCAG, Stress, OWASP Fuzz)\n" +
+      "  mizan doctor [--json]      Run environment/health checks (JSON with --json for CI)\n" +
       "  mizan performance [--tasks dag.json] Run 0-token Rust mizan-dag + 0/1 Knapsack Diamond planner\n" +
       "  mizan sync-feed [--source] Sync Ed25519-signed community lessons into knowledge/community/\n" +
       "  mizan distill [flags]      Run Fail-Closed Privacy Distiller (--preview/--sign/--verify/--scan-md)\n" +
