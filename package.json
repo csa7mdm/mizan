@@ -1,6 +1,6 @@
 {
   "name": "mizan-os",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Local-first multi-agent coding control plane, zero-dep Node 24 SQLite FTS5 Hub MCP, and fail-closed Ed25519 signed knowledge feeds.",
   "type": "module",
   "license": "MIT",
@@ -24,6 +24,7 @@
     "hub-mcp/",
     "ops/backup-audit.mjs",
     "ops/circuit-breaker.mjs",
+    "ops/daemon.mjs",
     "ops/distill-lesson.mjs",
     "ops/distill-selftest.mjs",
     "ops/doctor.mjs",
@@ -52,6 +53,7 @@
     "ops/session-hook.mjs",
     "ops/storage.mjs",
     "ops/super-view-core.mjs",
+    "ops/surface-protocol.mjs",
     "ops/switchboard.mjs",
     "ops/system-optimizer.mjs",
     "ops/UI-FEATURES.json",
@@ -71,6 +73,7 @@
     "docker-compose.yml",
     "LICENSE",
     "README.md",
+    "docs/SURFACE-PROTOCOL-V1.md",
     "server.json"
   ],
   "bin": {

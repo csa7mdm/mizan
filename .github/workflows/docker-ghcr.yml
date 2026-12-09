@@ -23,18 +23,37 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up QEMU (for ARM64 / Raspberry Pi builds)
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f7ce87c1d6bead3e36075b2ce75da1f6cc28aaca # v3.9.0
+
       - name: Log in to GitHub Container Registry
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GHCR_TOKEN" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
 
-      - name: Build, smoke-test, and push image
+      - name: Extract package version
+        id: meta
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke-test local amd64 container before multi-arch push
         run: |
-          VERSION=$(node -p "require('./package.json').version")
-          docker build -t ghcr.io/csa7mdm/mizan:${VERSION} -t ghcr.io/csa7mdm/mizan:latest .
-          CID=$(docker run -d --rm -p 127.0.0.1:14321:4321 ghcr.io/csa7mdm/mizan:${VERSION})
+          docker build -t mizan-smoke:${{ steps.meta.outputs.version }} .
+          CID=$(docker run -d --rm -p 127.0.0.1:14321:4321 mizan-smoke:${{ steps.meta.outputs.version }})
           sleep 3
           curl -fsS http://127.0.0.1:14321/api/health
           docker stop "$CID"
-          docker push ghcr.io/csa7mdm/mizan:${VERSION}
-          docker push ghcr.io/csa7mdm/mizan:latest
+
+      - name: Build & push multi-arch image (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcef730109a75 # v6.9.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/csa7mdm/mizan:${{ steps.meta.outputs.version }}
+            ghcr.io/csa7mdm/mizan:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
