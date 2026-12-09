@@ -40,6 +40,30 @@ import {
   resolveQrBaseOrigin,
   routeCommandWithGuard,
 } from "../ops/super-view-core.mjs";
+import {
+  createSurfaceCard,
+  formatForSurface,
+  validateSurfaceAction,
+} from "../ops/surface-protocol.mjs";
+
+const SURFACE_CARD_QUEUE = [];
+const SURFACE_CARD_MAX = 64;
+
+function readHeadUtf8(filePath, maxBytes = 8192) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead).toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
 
 function expandHome(p) {
   if (!p) return p;
@@ -4347,6 +4371,55 @@ const server = http.createServer(async (req, res) => {
       }
       const valid = verifyTotp(secret, String(body.code || ""));
       sendJson(res, 200, { ok: true, valid });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/surface/cards") {
+      const target = url.searchParams.get("target");
+      const active = SURFACE_CARD_QUEUE.filter((c) => !c.resolvedAction);
+      const items = target
+        ? active.map((c) => ({ ...c, formatted: formatForSurface(c, target) }))
+        : active;
+      sendJson(res, 200, { ok: true, schema: "mizan.surface.v1", count: items.length, cards: items }, req);
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/surface/cards") {
+      const body = await parseBody(req);
+      try {
+        const card = createSurfaceCard({
+          id: body.id || `surf-${Date.now().toString(36)}`,
+          kind: body.kind || "status",
+          title: body.title || "Mizan",
+          summary: body.summary || "",
+          actions: Array.isArray(body.actions) && body.actions.length ? body.actions : ["ack"],
+          ttlSec: body.ttlSec,
+          source: body.source || "action-center",
+        });
+        SURFACE_CARD_QUEUE.unshift(card);
+        if (SURFACE_CARD_QUEUE.length > SURFACE_CARD_MAX) SURFACE_CARD_QUEUE.length = SURFACE_CARD_MAX;
+        sendJson(res, 201, { ok: true, card }, req);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Invalid surface card" }, req);
+      }
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/surface/action") {
+      const body = await parseBody(req);
+      const check = validateSurfaceAction(body);
+      if (!check.ok) {
+        sendJson(res, 400, { ok: false, error: check.error }, req);
+        return;
+      }
+      const card = SURFACE_CARD_QUEUE.find((c) => c.id === body.cardId);
+      if (!card) {
+        sendJson(res, 404, { ok: false, error: `Unknown cardId '${body.cardId}'` }, req);
+        return;
+      }
+      card.resolvedAction = body.action;
+      card.resolvedAt = new Date().toISOString();
+      sendJson(res, 200, { ok: true, cardId: card.id, action: card.resolvedAction, resolvedAt: card.resolvedAt }, req);
       return;
     }
 
