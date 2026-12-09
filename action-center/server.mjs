@@ -4090,8 +4090,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html" || url.pathname === "/portfolio" || url.pathname === "/super")) {
-      const targetFile = url.pathname === "/portfolio" ? "portfolio.html" : url.pathname === "/super" ? "super.html" : "index.html";
+    if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html" || url.pathname === "/portfolio" || url.pathname === "/super" || url.pathname === "/companion")) {
+      const targetFile = url.pathname === "/portfolio" ? "portfolio.html" : url.pathname === "/super" ? "super.html" : url.pathname === "/companion" ? "companion.html" : "index.html";
       const html = readText(path.join(__dirname, targetFile));
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",

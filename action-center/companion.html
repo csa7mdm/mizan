@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en" dir="auto">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#111210" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>Mizan Companion</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #111210;
+      --card: #191a18;
+      --border: rgba(232, 224, 211, 0.14);
+      --fg: #e8e0d3;
+      --muted: #b8b1a5;
+      --accent: #d59a55;
+      --copper: #b56a3b;
+      --ok: #58b87a;
+      --err: #e06c64;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      padding: 16px 14px 48px;
+    }
+    .wrap { max-width: 520px; margin: 0 auto; display: grid; gap: 14px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+    h1 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
+    .pill { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+    .pill.ok { border-color: var(--ok); color: var(--ok); }
+    .pill.err { border-color: var(--err); color: var(--err); }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px; display: grid; gap: 10px; }
+    .muted { color: var(--muted); font-size: 12px; margin: 0; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    input, textarea {
+      width: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font: inherit;
+    }
+    button {
+      cursor: pointer;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--fg);
+      padding: 9px 14px;
+      font: 600 13px/1 system-ui, sans-serif;
+    }
+    button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+    button.approve { border-color: var(--ok); color: var(--ok); }
+    button.deny { border-color: var(--err); color: var(--err); }
+    button.defer { border-color: var(--accent); color: var(--accent); }
+    .meta { display: flex; justify-content: space-between; gap: 8px; font-family: ui-monospace, monospace; font-size: 11px; color: var(--accent); }
+    .summary { margin: 0; font-size: 15px; font-weight: 500; }
+    .empty { text-align: center; padding: 24px 12px; color: var(--muted); border: 1px dashed var(--border); border-radius: 14px; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <div>
+        <h1>Mizan Companion</h1>
+        <p class="muted">Thin Surface Client · <bdi dir="ltr">mizan.surface.v1</bdi></p>
+      </div>
+      <span id="status-pill" class="pill">Offline</span>
+    </header>
+
+    <section id="pair-box" class="card">
+      <div class="meta"><span>PAIRING</span><span>LAN / Tailscale</span></div>
+      <p class="muted">Paste your Action Center token (or scan QR from desktop Security panel). Stored locally in this browser only.</p>
+      <input id="token-input" type="password" placeholder="Bearer token from ops/.ac-token" autocomplete="off" />
+      <div class="row">
+        <button id="save-token" type="button" class="primary">Connect</button>
+        <button id="refresh-btn" type="button">Refresh</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="meta"><span>QUICK CAPTURE</span><span id="voice-status">Ready</span></div>
+      <div class="row">
+        <input id="quick-input" type="text" maxlength="100" placeholder="Send a <=100-char brief or note to Mizan Core..." />
+      </div>
+      <div class="row">
+        <button id="send-brief" type="button" class="primary">Send Card</button>
+        <button id="voice-btn" type="button">Voice Input</button>
+      </div>
+    </section>
+
+    <section aria-label="Active Surface Cards" id="cards-list" class="wrap" style="padding:0"></section>
+  </main>
+
+  <script>
+    const TOKEN_KEY = "mizan_companion_token";
+    const statusPill = document.getElementById("status-pill");
+    const tokenInput = document.getElementById("token-input");
+    const cardsList = document.getElementById("cards-list");
+    const quickInput = document.getElementById("quick-input");
+    const voiceStatus = document.getElementById("voice-status");
+
+    function getToken() {
+      const q = new URLSearchParams(location.search).get("token");
+      if (q) {
+        localStorage.setItem(TOKEN_KEY, q.trim());
+        history.replaceState({}, "", location.pathname);
+      }
+      return localStorage.getItem(TOKEN_KEY) || "";
+    }
+
+    function setStatus(ok, text) {
+      statusPill.textContent = text;
+      statusPill.className = "pill " + (ok ? "ok" : "err");
+    }
+
+    async function api(path, opts = {}) {
+      const tok = getToken();
+      const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+      if (tok) headers.Authorization = "Bearer " + tok;
+      const res = await fetch(path, { ...opts, headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
+      return data;
+    }
+
+    async function act(cardId, action) {
+      try {
+        await api("/api/surface/action", { method: "POST", body: JSON.stringify({ cardId, action }) });
+        await loadCards();
+      } catch (err) {
+        setStatus(false, err.message);
+      }
+    }
+
+    function renderCards(cards) {
+      if (!cards.length) {
+        cardsList.innerHTML = '<div class="empty">No pending approval or alert cards. Mizan Core is calm.</div>';
+        return;
+      }
+      cardsList.innerHTML = "";
+      for (const c of cards) {
+        const el = document.createElement("article");
+        el.className = "card";
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        const left = document.createElement("span");
+        left.textContent = (c.kind || "status").toUpperCase() + " · " + (c.title || "Mizan");
+        const right = document.createElement("span");
+        right.textContent = c.source || "mizan-core";
+        meta.append(left, right);
+
+        const p = document.createElement("p");
+        p.className = "summary";
+        p.textContent = c.summary;
+
+        const actions = document.createElement("div");
+        actions.className = "row";
+        for (const verb of (c.actions || ["ack"])) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = verb;
+          btn.textContent = verb.charAt(0).toUpperCase() + verb.slice(1);
+          btn.addEventListener("click", () => act(c.id, verb));
+          actions.append(btn);
+        }
+        el.append(meta, p, actions);
+        cardsList.append(el);
+      }
+    }
+
+    async function loadCards() {
+      try {
+        const data = await api("/api/surface/cards?target=push");
+        setStatus(true, "Connected (" + data.count + ")");
+        renderCards(data.cards || []);
+      } catch (err) {
+        setStatus(false, "Auth needed");
+        cardsList.innerHTML = '<div class="empty">Connect with your token above to view live Surface Protocol cards.</div>';
+      }
+    }
+
+    document.getElementById("save-token").addEventListener("click", () => {
+      const val = tokenInput.value.trim();
+      if (val) localStorage.setItem(TOKEN_KEY, val);
+      tokenInput.value = "";
+      loadCards();
+    });
+
+    document.getElementById("refresh-btn").addEventListener("click", loadCards);
+
+    document.getElementById("send-brief").addEventListener("click", async () => {
+      const text = quickInput.value.trim();
+      if (!text) return;
+      try {
+        await api("/api/surface/cards", {
+          method: "POST",
+          body: JSON.stringify({ kind: "brief", title: "Mobile Note", summary: text, actions: ["ack", "defer"], source: "companion-pwa" })
+        });
+        quickInput.value = "";
+        await loadCards();
+      } catch (err) {
+        setStatus(false, err.message);
+      }
+    });
+
+    document.getElementById("voice-btn").addEventListener("click", () => {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) {
+        voiceStatus.textContent = "Speech API unsupported";
+        return;
+      }
+      const rec = new SR();
+      rec.lang = navigator.language || "en-US";
+      voiceStatus.textContent = "Listening...";
+      rec.onresult = (e) => {
+        quickInput.value = (e.results[0][0].transcript || "").slice(0, 100);
+        voiceStatus.textContent = "Captured";
+      };
+      rec.onerror = () => { voiceStatus.textContent = "Mic error"; };
+      rec.start();
+    });
+
+    if (getToken()) tokenInput.placeholder = "Token saved (paste new to replace)";
+    loadCards();
+    setInterval(loadCards, 15000);
+  </script>
+</body>
+</html>
