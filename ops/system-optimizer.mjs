@@ -458,15 +458,30 @@ export function runInspection({ homeDir = os.homedir(), brainRoot = BRAIN_ROOT, 
   return result;
 }
 
+export function formatShareCard(report) {
+  const agents = report?.environment?.agents || {};
+  const active = Object.entries(agents).filter(([, v]) => v?.entry?.exists);
+  const totalEntryTok = active.reduce((acc, [, v]) => acc + (v.entry?.estTokens || 0), 0);
+  const totalMcps = active.reduce((acc, [, v]) => acc + (v.mcps?.length || 0), 0);
+  const findings = Array.isArray(report?.findings) ? report.findings.length : 0;
+  return [
+    "Mizan Prefix & Agent Hygiene Audit (0 LLM tokens)",
+    `- Active Agents: ${active.length} | Entry Prefix: ~${totalEntryTok.toLocaleString("en-US")} tok | Wired MCPs: ${totalMcps}`,
+    `- Actionable Findings: ${findings} | Host: ${process.platform}`,
+    "- Measure yours in 2s: npx mizan-os optimize --share (MIT OSS: github.com/csa7mdm/mizan)",
+  ].join("\n");
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
-  const cmd = args[0] || "inspect";
+  const share = args.includes("--share");
+  const cmd = args[0] && !args[0].startsWith("-") ? args[0] : "inspect";
   if (cmd === "impact") {
     console.log(JSON.stringify(computeImpactReport(), null, 2));
     process.exit(0);
   }
   if (cmd !== "inspect") {
-    console.error("Usage: node ops/system-optimizer.mjs inspect [--project <path>] [--log] [--emit-lessons] | impact");
+    console.error("Usage: node ops/system-optimizer.mjs inspect [--project <path>] [--log] [--emit-lessons] [--share] | impact");
     process.exit(64);
   }
   const projIdx = args.indexOf("--project");
@@ -474,5 +489,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const log = args.includes("--log");
   const emitLessons = args.includes("--emit-lessons");
   const report = runInspection({ projectPath, log, emitLessons });
-  console.log(JSON.stringify(report, null, 2));
+  console.log(share ? formatShareCard(report) : JSON.stringify(report, null, 2));
 }

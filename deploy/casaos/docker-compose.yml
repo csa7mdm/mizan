@@ -1,0 +1,34 @@
+name: mizan
+services:
+  mizan:
+    image: ghcr.io/csa7mdm/mizan:1.5.0
+    container_name: mizan
+    restart: unless-stopped
+    ports:
+      - target: 4321
+        published: "4321"
+        protocol: tcp
+    environment:
+      - NODE_ENV=production
+      - MIZAN_HEADLESS=1
+      - BRAIN_ROOT=/data
+      - BRAIN_AC_PORT=4321
+      - BRAIN_AC_HOST=0.0.0.0
+    volumes:
+      - type: bind
+        source: /DATA/AppData/mizan
+        target: /data
+    x-casaos:
+      architectures:
+        - amd64
+        - arm64
+      main: mizan
+      category: Developer
+      author: csa7mdm
+      developer: Ahmed Mustafa (csa7mdm)
+      tagline:
+        en_us: Local-first headless AI agent daemon & SQLite FTS5 MCP hub (ARM64)
+      description:
+        en_us: Zero-dependency Node 24 multi-agent control plane with SQLite WAL/FTS5 memory, 94% prefix token reduction, Surface Protocol v1, and /companion mobile PWA.
+      port_map: "4321"
+      index: /companion

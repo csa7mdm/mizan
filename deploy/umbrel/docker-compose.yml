@@ -1,0 +1,19 @@
+version: "3.7"
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: mizan_server_1
+      APP_PORT: 4321
+
+  server:
+    image: ghcr.io/csa7mdm/mizan:1.5.0
+    restart: on-failure
+    environment:
+      NODE_ENV: production
+      MIZAN_HEADLESS: "1"
+      BRAIN_ROOT: /data
+      BRAIN_AC_PORT: "4321"
+      BRAIN_AC_HOST: 0.0.0.0
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
