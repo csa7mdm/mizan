@@ -230,6 +230,8 @@ if (cmd === "start") {
   process.exit(runNode("ops/doctor.mjs", rest));
 } else if (cmd === "daemon") {
   process.exit(runNode("ops/daemon.mjs", rest));
+} else if (cmd === "bench") {
+  process.exit(runNode("hub-mcp/bench-tool.mjs", rest));
 } else if (cmd === "performance") {
   const pyBin = process.platform === "win32" ? "python" : "python3";
   const mapped = [...rest];

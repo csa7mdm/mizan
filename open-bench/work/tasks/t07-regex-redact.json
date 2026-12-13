@@ -1,0 +1,21 @@
+{
+  "id": "t07-regex-redact",
+  "title": "Redact API keys matching sk- prefix",
+  "category": "security",
+  "max_input_tokens": 2000,
+  "prompt": "Write a pure JavaScript function `function redactKeys(text)` that replaces every substring matching `sk-[A-Za-z0-9]{8,}` with `[REDACTED]`. Return ONLY the JavaScript function.",
+  "checker": {
+    "type": "js_function",
+    "function_name": "redactKeys",
+    "cases": [
+      { "args": ["key=sk-AbCd1234EfGh ok"], "expected": "key=[REDACTED] ok" },
+      { "args": ["short sk-1234 stays, real sk-9988776655 goes"], "expected": "short sk-1234 stays, real [REDACTED] goes" },
+      { "args": ["sk-aaaaaaaa and sk-BBBBBBBB1"], "expected": "[REDACTED] and [REDACTED]" },
+      { "args": ["no secrets here"], "expected": "no secrets here" }
+    ]
+  },
+  "selftest": {
+    "valid_output": "function redactKeys(text) { return text.replace(/sk-[A-Za-z0-9]{8,}/g, '[REDACTED]'); }",
+    "invalid_output": "function redactKeys(text) { return text.replace(/sk-\\w+/, '[REDACTED]'); }"
+  }
+}

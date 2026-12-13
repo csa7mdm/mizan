@@ -1,0 +1,21 @@
+{
+  "id": "t06-js-flatten-depth",
+  "title": "Implement flattenDepth in JS",
+  "category": "code-gen",
+  "max_input_tokens": 2000,
+  "prompt": "Write a pure JavaScript function `function flattenDepth(arr, depth)` that flattens nested arrays up to `depth` levels (if `depth <= 0`, return a shallow copy of `arr`). Return ONLY the JavaScript function.",
+  "checker": {
+    "type": "js_function",
+    "function_name": "flattenDepth",
+    "cases": [
+      { "args": [[1, [2, [3, [4]]]], 1], "expected": [1, 2, [3, [4]]] },
+      { "args": [[1, [2, [3, [4]]]], 2], "expected": [1, 2, 3, [4]] },
+      { "args": [[1, [2, 3]], 0], "expected": [1, [2, 3]] },
+      { "args": [[], 3], "expected": [] }
+    ]
+  },
+  "selftest": {
+    "valid_output": "function flattenDepth(arr, depth) { return depth > 0 ? arr.flat(depth) : arr.slice(); }",
+    "invalid_output": "function flattenDepth(arr, depth) { return arr.flat(Infinity); }"
+  }
+}

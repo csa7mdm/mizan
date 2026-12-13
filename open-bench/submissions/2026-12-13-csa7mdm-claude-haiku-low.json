@@ -1,0 +1,210 @@
+{
+  "schema_version": "open-bench.v0.2",
+  "run_id": "run-006",
+  "task_pack_sha256": "ce919bcae65e7da40d418a311242cc00398e8727951fbd390578e261125f2f1f",
+  "verification_tier": "public-verified",
+  "started_at": "2026-12-13T17:28:36.319Z",
+  "finished_at": "2026-12-13T17:29:17.981Z",
+  "setup": {
+    "adapter": "claude",
+    "model": "haiku",
+    "effort": "low",
+    "node_version": "v24.19.0",
+    "platform": "win32"
+  },
+  "summary": {
+    "total": 10,
+    "passed": 10,
+    "failed": 0,
+    "pass_rate": 1,
+    "total_wall_ms": 36063,
+    "median_wall_ms": 3616,
+    "fresh_in_total": 10393,
+    "cached_in_total": 0,
+    "out_total": 1248,
+    "thinking_total": null,
+    "tokens_per_pass": 1164.1
+  },
+  "tasks": [
+    {
+      "task_id": "t01-json-normalize",
+      "category": "data-extract",
+      "passed": true,
+      "checker_type": "json_equal",
+      "checker_detail": "json deep equal",
+      "wall_ms": 2858,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 1033,
+        "cached_in": 0,
+        "out": 28,
+        "thinking": null
+      },
+      "usage_source": "claude_json",
+      "error": null
+    },
+    {
+      "task_id": "t02-js-dedupe-preserve",
+      "category": "code-gen",
+      "passed": true,
+      "checker_type": "js_function",
+      "checker_detail": "4/4 cases passed",
+      "wall_ms": 2800,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 983,
+        "cached_in": 0,
+        "out": 84,
+        "thinking": null
+      },
+      "usage_source": "claude_json",
+      "error": null
+    },
+    {
+      "task_id": "t03-bugfix-offbyone",
+      "category": "bug-fix",
+      "passed": true,
+      "checker_type": "js_function",
+      "checker_detail": "6/6 cases passed",
+      "wall_ms": 3851,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 1122,
+        "cached_in": 0,
+        "out": 182,
+        "thinking": null
+      },
+      "usage_source": "claude_json",
+      "error": null
+    },
+    {
+      "task_id": "t04-semver-sort",
+      "category": "reasoning",
+      "passed": true,
+      "checker_type": "json_equal",
+      "checker_detail": "json deep equal",
+      "wall_ms": 4055,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 1001,
+        "cached_in": 0,
+        "out": 45,
+        "thinking": null
+      },
+      "usage_source": "claude_json",
+      "error": null
+    },
+    {
+      "task_id": "t05-csv-sum",
+      "category": "data-extract",
+      "passed": true,
+      "checker_type": "json_equal",
+      "checker_detail": "json deep equal",
+      "wall_ms": 2920,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 1026,
+        "cached_in": 0,
+        "out": 52,
+        "thinking": null
+      },
+      "usage_source": "claude_json",
+      "error": null
+    },
+    {
+      "task_id": "t06-js-flatten-depth",
+      "category": "code-gen",
+      "passed": true,
+      "checker_type": "js_function",
+      "checker_detail": "4/4 cases passed",
+      "wall_ms": 4875,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 994,
+        "cached_in": 0,
+        "out": 122,
+        "thinking": null
+      },
+      "usage_source": "claude_json",
+      "error": null
+    },
+    {
+      "task_id": "t07-regex-redact",
+      "category": "security",
+      "passed": true,
+      "checker_type": "js_function",
+      "checker_detail": "4/4 cases passed",
+      "wall_ms": 3391,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 988,
+        "cached_in": 0,
+        "out": 53,
+        "thinking": null
+      },
+      "usage_source": "claude_json",
+      "error": null
+    },
+    {
+      "task_id": "t08-topo-sort",
+      "category": "reasoning",
+      "passed": true,
+      "checker_type": "json_equal",
+      "checker_detail": "json deep equal",
+      "wall_ms": 4534,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 1045,
+        "cached_in": 0,
+        "out": 196,
+        "thinking": null
+      },
+      "usage_source": "claude_json",
+      "error": null
+    },
+    {
+      "task_id": "t09-js-parse-query",
+      "category": "code-gen",
+      "passed": true,
+      "checker_type": "js_function",
+      "checker_detail": "4/4 cases passed",
+      "wall_ms": 3841,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 1041,
+        "cached_in": 0,
+        "out": 350,
+        "thinking": null
+      },
+      "usage_source": "claude_json",
+      "error": null
+    },
+    {
+      "task_id": "t10-diff-patch-count",
+      "category": "data-extract",
+      "passed": true,
+      "checker_type": "json_equal",
+      "checker_detail": "json deep equal",
+      "wall_ms": 2938,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 1160,
+        "cached_in": 0,
+        "out": 136,
+        "thinking": null
+      },
+      "usage_source": "claude_json",
+      "error": null
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "id": "t02-js-dedupe-preserve",
+  "title": "Implement order-preserving dedupe in JS",
+  "category": "code-gen",
+  "max_input_tokens": 2000,
+  "prompt": "Write a pure JavaScript function `function dedupe(arr)` that returns a new array keeping only the first occurrence of each primitive value in original order, without mutating `arr`. Return ONLY the JavaScript function.",
+  "checker": {
+    "type": "js_function",
+    "function_name": "dedupe",
+    "check_no_mutation": true,
+    "cases": [
+      { "args": [[3, 1, 3, 2, 1]], "expected": [3, 1, 2] },
+      { "args": [["a", "b", "a", "c"]], "expected": ["a", "b", "c"] },
+      { "args": [[]], "expected": [] },
+      { "args": [[1, "1", 1]], "expected": [1, "1"] }
+    ]
+  },
+  "selftest": {
+    "valid_output": "```js\nfunction dedupe(arr) {\n  return [...new Set(arr)];\n}\n```",
+    "invalid_output": "function dedupe(arr) { return arr.slice().sort(); }"
+  }
+}

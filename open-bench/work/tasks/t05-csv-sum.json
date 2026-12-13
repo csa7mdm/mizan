@@ -1,0 +1,15 @@
+{
+  "id": "t05-csv-sum",
+  "title": "Filter and sum paid rows from CSV",
+  "category": "data-extract",
+  "max_input_tokens": 2000,
+  "prompt": "From the CSV below, count the rows where status is \"paid\" and compute the exact integer sum of their amount. Return ONLY JSON in the format {\"count\": N, \"total\": M}.\n\nid,status,amount\n1,paid,120\n2,pending,50\n3,paid,85\n4,refunded,40\n5,paid,300\n6,paid,15\n7,failed,90",
+  "checker": {
+    "type": "json_equal",
+    "expected": { "count": 4, "total": 520 }
+  },
+  "selftest": {
+    "valid_output": "{\"count\": 4, \"total\": 520}",
+    "invalid_output": "{\"count\": 4, \"total\": 610}"
+  }
+}

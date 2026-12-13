@@ -1,0 +1,210 @@
+{
+  "schema_version": "open-bench.v0.2",
+  "run_id": "run-002",
+  "task_pack_sha256": "ce919bcae65e7da40d418a311242cc00398e8727951fbd390578e261125f2f1f",
+  "verification_tier": "public-verified",
+  "started_at": "2026-12-13T17:32:08.812Z",
+  "finished_at": "2026-12-13T17:32:48.756Z",
+  "setup": {
+    "adapter": "ollama",
+    "model": "qwen2.5:7b",
+    "effort": null,
+    "node_version": "v24.19.0",
+    "platform": "win32"
+  },
+  "summary": {
+    "total": 10,
+    "passed": 8,
+    "failed": 2,
+    "pass_rate": 0.8,
+    "total_wall_ms": 39880,
+    "median_wall_ms": 2418,
+    "fresh_in_total": 1145,
+    "cached_in_total": null,
+    "out_total": 622,
+    "thinking_total": null,
+    "tokens_per_pass": 220.88
+  },
+  "tasks": [
+    {
+      "task_id": "t01-json-normalize",
+      "category": "data-extract",
+      "passed": true,
+      "checker_type": "json_equal",
+      "checker_detail": "json deep equal",
+      "wall_ms": 11072,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 119,
+        "cached_in": null,
+        "out": 38,
+        "thinking": null
+      },
+      "usage_source": "ollama_api",
+      "error": null
+    },
+    {
+      "task_id": "t02-js-dedupe-preserve",
+      "category": "code-gen",
+      "passed": true,
+      "checker_type": "js_function",
+      "checker_detail": "4/4 cases passed",
+      "wall_ms": 2593,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 69,
+        "cached_in": null,
+        "out": 57,
+        "thinking": null
+      },
+      "usage_source": "ollama_api",
+      "error": null
+    },
+    {
+      "task_id": "t03-bugfix-offbyone",
+      "category": "bug-fix",
+      "passed": true,
+      "checker_type": "js_function",
+      "checker_detail": "6/6 cases passed",
+      "wall_ms": 4442,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 168,
+        "cached_in": null,
+        "out": 96,
+        "thinking": null
+      },
+      "usage_source": "ollama_api",
+      "error": null
+    },
+    {
+      "task_id": "t04-semver-sort",
+      "category": "reasoning",
+      "passed": true,
+      "checker_type": "json_equal",
+      "checker_detail": "json deep equal",
+      "wall_ms": 2243,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 101,
+        "cached_in": null,
+        "out": 49,
+        "thinking": null
+      },
+      "usage_source": "ollama_api",
+      "error": null
+    },
+    {
+      "task_id": "t05-csv-sum",
+      "category": "data-extract",
+      "passed": false,
+      "checker_type": "json_equal",
+      "checker_detail": "json mismatch",
+      "wall_ms": 960,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 126,
+        "cached_in": null,
+        "out": 19,
+        "thinking": null
+      },
+      "usage_source": "ollama_api",
+      "error": null
+    },
+    {
+      "task_id": "t06-js-flatten-depth",
+      "category": "code-gen",
+      "passed": false,
+      "checker_type": "js_function",
+      "checker_detail": "case 1 failed",
+      "wall_ms": 5584,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 75,
+        "cached_in": null,
+        "out": 122,
+        "thinking": null
+      },
+      "usage_source": "ollama_api",
+      "error": null
+    },
+    {
+      "task_id": "t07-regex-redact",
+      "category": "security",
+      "passed": true,
+      "checker_type": "js_function",
+      "checker_detail": "4/4 cases passed",
+      "wall_ms": 2082,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 73,
+        "cached_in": null,
+        "out": 38,
+        "thinking": null
+      },
+      "usage_source": "ollama_api",
+      "error": null
+    },
+    {
+      "task_id": "t08-topo-sort",
+      "category": "reasoning",
+      "passed": true,
+      "checker_type": "json_equal",
+      "checker_detail": "json deep equal",
+      "wall_ms": 1334,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 106,
+        "cached_in": null,
+        "out": 23,
+        "thinking": null
+      },
+      "usage_source": "ollama_api",
+      "error": null
+    },
+    {
+      "task_id": "t09-js-parse-query",
+      "category": "code-gen",
+      "passed": true,
+      "checker_type": "js_function",
+      "checker_detail": "4/4 cases passed",
+      "wall_ms": 8086,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 112,
+        "cached_in": null,
+        "out": 151,
+        "thinking": null
+      },
+      "usage_source": "ollama_api",
+      "error": null
+    },
+    {
+      "task_id": "t10-diff-patch-count",
+      "category": "data-extract",
+      "passed": true,
+      "checker_type": "json_equal",
+      "checker_detail": "json deep equal",
+      "wall_ms": 1484,
+      "exit_code": 0,
+      "timed_out": false,
+      "tokens": {
+        "fresh_in": 196,
+        "cached_in": null,
+        "out": 29,
+        "thinking": null
+      },
+      "usage_source": "ollama_api",
+      "error": null
+    }
+  ]
+}

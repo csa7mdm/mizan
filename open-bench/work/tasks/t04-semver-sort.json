@@ -1,0 +1,15 @@
+{
+  "id": "t04-semver-sort",
+  "title": "Sort SemVer strings numerically ascending",
+  "category": "reasoning",
+  "max_input_tokens": 2000,
+  "prompt": "Sort these SemVer strings in ascending numerical version order (major, then minor, then patch) and return ONLY a JSON array of strings:\n[\"1.10.0\", \"1.2.9\", \"1.2.10\", \"0.9.1\", \"2.0.0\", \"1.2.0\"]",
+  "checker": {
+    "type": "json_equal",
+    "expected": ["0.9.1", "1.2.0", "1.2.9", "1.2.10", "1.10.0", "2.0.0"]
+  },
+  "selftest": {
+    "valid_output": "[\"0.9.1\", \"1.2.0\", \"1.2.9\", \"1.2.10\", \"1.10.0\", \"2.0.0\"]",
+    "invalid_output": "[\"0.9.1\", \"1.10.0\", \"1.2.0\", \"1.2.10\", \"1.2.9\", \"2.0.0\"]"
+  }
+}

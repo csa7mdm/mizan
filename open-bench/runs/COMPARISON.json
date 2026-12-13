@@ -1,0 +1,296 @@
+{
+  "schema_version": "open-bench.comparison.v0.1",
+  "generated_at": "2026-12-13T22:36:35.676Z",
+  "runs_count": 6,
+  "setups": [
+    {
+      "run_id": "run-006",
+      "adapter": "claude",
+      "model": "haiku",
+      "effort": "low",
+      "status": "complete",
+      "passed": 10,
+      "total": 10,
+      "pass_rate": 1,
+      "pass_pct": 100,
+      "median_wall_ms": 3616,
+      "total_wall_ms": 36063,
+      "fresh_in_total": 10393,
+      "cached_in_total": 0,
+      "out_total": 1248,
+      "thinking_total": null,
+      "tokens_per_pass": 1164.1,
+      "error_count": 0,
+      "failed_tasks": [],
+      "quota_before": null,
+      "quota_after": null,
+      "started_at": "2026-12-13T17:28:36.319Z",
+      "finished_at": "2026-12-13T17:29:17.981Z",
+      "source_file": "submissions/2026-12-13-csa7mdm-claude-haiku-low.json"
+    },
+    {
+      "run_id": "run-003",
+      "adapter": "opencode",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "effort": null,
+      "status": "complete",
+      "passed": 10,
+      "total": 10,
+      "pass_rate": 1,
+      "pass_pct": 100,
+      "median_wall_ms": 2968,
+      "total_wall_ms": 48114,
+      "fresh_in_total": 95443,
+      "cached_in_total": 109696,
+      "out_total": 1492,
+      "thinking_total": 1987,
+      "tokens_per_pass": 9693.5,
+      "error_count": 0,
+      "failed_tasks": [],
+      "quota_before": null,
+      "quota_after": null,
+      "started_at": "2026-12-13T21:47:53.434Z",
+      "finished_at": "2026-12-13T21:48:41.577Z",
+      "source_file": "submissions/2026-12-13-csa7mdm-opencode-deepseek-v4.1-flash-free.json"
+    },
+    {
+      "run_id": "run-004",
+      "adapter": "codex",
+      "model": "gpt-6.1-sol",
+      "effort": "low",
+      "status": "complete",
+      "passed": 10,
+      "total": 10,
+      "pass_rate": 1,
+      "pass_pct": 100,
+      "median_wall_ms": 26982,
+      "total_wall_ms": 271881,
+      "fresh_in_total": 101875,
+      "cached_in_total": 173184,
+      "out_total": 756,
+      "thinking_total": 90,
+      "tokens_per_pass": 10263.1,
+      "error_count": 0,
+      "failed_tasks": [],
+      "quota_before": null,
+      "quota_after": null,
+      "started_at": "2026-12-13T21:14:52.081Z",
+      "finished_at": "2026-12-13T21:19:33.709Z",
+      "source_file": "submissions/2026-12-13-csa7mdm-codex-gpt-6.1-sol-low.json"
+    },
+    {
+      "run_id": "run-005",
+      "adapter": "agy",
+      "model": "gemini-4-neon-medium",
+      "effort": "medium",
+      "status": "complete",
+      "passed": 10,
+      "total": 10,
+      "pass_rate": 1,
+      "pass_pct": 100,
+      "median_wall_ms": 15312,
+      "total_wall_ms": 153431,
+      "fresh_in_total": 306190,
+      "cached_in_total": 0,
+      "out_total": 6139,
+      "thinking_total": 5378,
+      "tokens_per_pass": 31232.9,
+      "error_count": 0,
+      "failed_tasks": [],
+      "quota_before": null,
+      "quota_after": null,
+      "started_at": "2026-12-13T17:25:26.531Z",
+      "finished_at": "2026-12-13T17:28:05.599Z",
+      "source_file": "submissions/2026-12-13-csa7mdm-agy-gemini-4-neon-medium.json"
+    },
+    {
+      "run_id": "run-002",
+      "adapter": "ollama",
+      "model": "qwen2.5:7b",
+      "effort": null,
+      "status": "complete",
+      "passed": 8,
+      "total": 10,
+      "pass_rate": 0.8,
+      "pass_pct": 80,
+      "median_wall_ms": 2418,
+      "total_wall_ms": 39880,
+      "fresh_in_total": 1145,
+      "cached_in_total": null,
+      "out_total": 622,
+      "thinking_total": null,
+      "tokens_per_pass": 220.88,
+      "error_count": 0,
+      "failed_tasks": [
+        {
+          "task_id": "t05-csv-sum",
+          "detail": "json mismatch"
+        },
+        {
+          "task_id": "t06-js-flatten-depth",
+          "detail": "case 1 failed"
+        }
+      ],
+      "quota_before": null,
+      "quota_after": null,
+      "started_at": "2026-12-13T17:32:08.812Z",
+      "finished_at": "2026-12-13T17:32:48.756Z",
+      "source_file": "submissions/2026-12-13-csa7mdm-ollama-qwen2.5-7b.json"
+    },
+    {
+      "run_id": "run-001",
+      "adapter": "ollama",
+      "model": "qwen2.5-coder:7b",
+      "effort": null,
+      "status": "complete",
+      "passed": 6,
+      "total": 10,
+      "pass_rate": 0.6,
+      "pass_pct": 60,
+      "median_wall_ms": 2771,
+      "total_wall_ms": 45112,
+      "fresh_in_total": 1145,
+      "cached_in_total": null,
+      "out_total": 697,
+      "thinking_total": null,
+      "tokens_per_pass": 307,
+      "error_count": 0,
+      "failed_tasks": [
+        {
+          "task_id": "t05-csv-sum",
+          "detail": "json mismatch"
+        },
+        {
+          "task_id": "t08-topo-sort",
+          "detail": "json mismatch"
+        },
+        {
+          "task_id": "t09-js-parse-query",
+          "detail": "case 3 failed"
+        },
+        {
+          "task_id": "t10-diff-patch-count",
+          "detail": "json mismatch"
+        }
+      ],
+      "quota_before": null,
+      "quota_after": null,
+      "started_at": "2026-12-13T17:09:47.953Z",
+      "finished_at": "2026-12-13T17:10:33.086Z",
+      "source_file": "submissions/2026-12-13-csa7mdm-ollama-qwen2.5-coder-7b.json"
+    }
+  ],
+  "blocked_runs": [],
+  "task_matrix": [
+    {
+      "task_id": "t01-json-normalize",
+      "results": {
+        "run-005": true,
+        "run-006": true,
+        "run-004": true,
+        "run-002": true,
+        "run-001": true,
+        "run-003": true
+      }
+    },
+    {
+      "task_id": "t02-js-dedupe-preserve",
+      "results": {
+        "run-005": true,
+        "run-006": true,
+        "run-004": true,
+        "run-002": true,
+        "run-001": true,
+        "run-003": true
+      }
+    },
+    {
+      "task_id": "t03-bugfix-offbyone",
+      "results": {
+        "run-005": true,
+        "run-006": true,
+        "run-004": true,
+        "run-002": true,
+        "run-001": true,
+        "run-003": true
+      }
+    },
+    {
+      "task_id": "t04-semver-sort",
+      "results": {
+        "run-005": true,
+        "run-006": true,
+        "run-004": true,
+        "run-002": true,
+        "run-001": true,
+        "run-003": true
+      }
+    },
+    {
+      "task_id": "t05-csv-sum",
+      "results": {
+        "run-005": true,
+        "run-006": true,
+        "run-004": true,
+        "run-002": false,
+        "run-001": false,
+        "run-003": true
+      }
+    },
+    {
+      "task_id": "t06-js-flatten-depth",
+      "results": {
+        "run-005": true,
+        "run-006": true,
+        "run-004": true,
+        "run-002": false,
+        "run-001": true,
+        "run-003": true
+      }
+    },
+    {
+      "task_id": "t07-regex-redact",
+      "results": {
+        "run-005": true,
+        "run-006": true,
+        "run-004": true,
+        "run-002": true,
+        "run-001": true,
+        "run-003": true
+      }
+    },
+    {
+      "task_id": "t08-topo-sort",
+      "results": {
+        "run-005": true,
+        "run-006": true,
+        "run-004": true,
+        "run-002": true,
+        "run-001": false,
+        "run-003": true
+      }
+    },
+    {
+      "task_id": "t09-js-parse-query",
+      "results": {
+        "run-005": true,
+        "run-006": true,
+        "run-004": true,
+        "run-002": true,
+        "run-001": false,
+        "run-003": true
+      }
+    },
+    {
+      "task_id": "t10-diff-patch-count",
+      "results": {
+        "run-005": true,
+        "run-006": true,
+        "run-004": true,
+        "run-002": true,
+        "run-001": false,
+        "run-003": true
+      }
+    }
+  ]
+}
