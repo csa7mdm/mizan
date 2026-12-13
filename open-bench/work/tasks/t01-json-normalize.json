@@ -1,0 +1,18 @@
+{
+  "id": "t01-json-normalize",
+  "title": "Normalize error log lines to sorted JSON",
+  "category": "data-extract",
+  "max_input_tokens": 2000,
+  "prompt": "Parse the log lines below. Keep ONLY lines with level=ERROR. Return ONLY a JSON array sorted by user ascending, where each object has keys \"user\" (string) and \"code\" (integer).\n\nlevel=INFO user=zoe code=200\nlevel=ERROR user=omar code=503\nlevel=ERROR user=ali code=404\nlevel=WARN user=sara code=429",
+  "checker": {
+    "type": "json_equal",
+    "expected": [
+      { "user": "ali", "code": 404 },
+      { "user": "omar", "code": 503 }
+    ]
+  },
+  "selftest": {
+    "valid_output": "```json\n[{\"user\":\"ali\",\"code\":404},{\"user\":\"omar\",\"code\":503}]\n```",
+    "invalid_output": "[{\"user\":\"omar\",\"code\":503},{\"user\":\"ali\",\"code\":404}]"
+  }
+}

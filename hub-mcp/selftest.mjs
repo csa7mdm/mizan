@@ -162,7 +162,21 @@ try {
     assert.equal(init.result.serverInfo.name, "brain-v2-hub-mcp");
 
     const list = await client1.call("tools/list");
-    assert.equal(list.result.tools.length, 4, "Expected strictly 4 MCP tools");
+    assert.equal(list.result.tools.length, 6, "Expected strictly 6 MCP tools");
+
+    const benchSelfRes = await client1.call("tools/call", { name: "bench_run_local", arguments: { selftest: true } });
+    const benchSelfData = JSON.parse(benchSelfRes.result.content[0].text);
+    assert.equal(benchSelfData.ok, true, "Expected bench_run_local selftest to pass");
+    const benchPaidRes = await client1.call("tools/call", { name: "bench_run_local", arguments: { adapter: "codex", model: "gpt-6.1-sol" } });
+    const benchPaidData = JSON.parse(benchPaidRes.result.content[0].text);
+    assert.equal(benchPaidData.ok, false, "Expected bench_run_local to refuse paid adapters");
+    const benchDotRes = await client1.call("tools/call", { name: "bench_run_local", arguments: { adapter: "ollama", model: "qwen2.5:7b", run_id: "../escape" } });
+    const benchDotData = JSON.parse(benchDotRes.result.content[0].text);
+    assert.equal(benchDotData.ok, false, "Expected bench_run_local to refuse dot-segment run_id");
+    const benchSumRes = await client1.call("tools/call", { name: "bench_summary", arguments: {} });
+    const benchSumData = JSON.parse(benchSumRes.result.content[0].text);
+    assert.equal(benchSumData.ok, true, "Expected bench_summary to return live COMPARISON.json");
+    assert.ok(Array.isArray(benchSumData.setups) && benchSumData.setups.length >= 1, "Expected >=1 setup in bench_summary");
 
     const lRes = await client1.call("tools/call", { name: "brain_search_lessons", arguments: { query: "powershell git commit", limit: 3 } });
     lData = JSON.parse(lRes.result.content[0].text);

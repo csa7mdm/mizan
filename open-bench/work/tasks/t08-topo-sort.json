@@ -1,0 +1,15 @@
+{
+  "id": "t08-topo-sort",
+  "title": "Topological sort with alphabetical tie-breaking",
+  "category": "reasoning",
+  "max_input_tokens": 2000,
+  "prompt": "Compute the execution order for these tasks given their dependencies. Whenever multiple tasks have all dependencies satisfied, always pick the alphabetically smallest task id first. Return ONLY JSON in the format {\"order\": [...]}.\n\n- core: deps []\n- ui: deps [\"api\"]\n- api: deps [\"core\", \"db\"]\n- db: deps [\"core\"]\n- docs: deps [\"core\"]",
+  "checker": {
+    "type": "json_equal",
+    "expected": { "order": ["core", "db", "api", "docs", "ui"] }
+  },
+  "selftest": {
+    "valid_output": "{\"order\": [\"core\", \"db\", \"api\", \"docs\", \"ui\"]}",
+    "invalid_output": "{\"order\": [\"core\", \"docs\", \"db\", \"api\", \"ui\"]}"
+  }
+}

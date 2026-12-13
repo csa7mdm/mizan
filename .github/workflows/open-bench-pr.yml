@@ -1,0 +1,42 @@
+name: Open-Bench-2027 PR Verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "open-bench/**"
+      - ".github/workflows/open-bench-pr.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "open-bench/**"
+      - ".github/workflows/open-bench-pr.yml"
+
+permissions: read-all
+
+jobs:
+  verify-open-bench:
+    name: Verify Open-Bench-2027 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+
+      - name: Run runner selftest (zero model calls)
+        run: node open-bench/work/runner.mjs --selftest
+
+      - name: Run comparison builder selftest
+        run: node open-bench/work/compare.mjs --selftest
+
+      - name: Run submission validator selftest
+        run: node open-bench/work/validate-submission.mjs --selftest
+
+      - name: Validate all community submissions
+        run: node open-bench/work/validate-submission.mjs

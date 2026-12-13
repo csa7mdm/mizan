@@ -14,6 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { resolveComponent } from "../ops/paths.mjs";
 import { buildFleetTree, buildMizanTakeoverPayload } from "../ops/super-view-core.mjs";
+import { getBenchSummary, runBenchLocal } from "./bench-tool.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -582,6 +583,30 @@ const TOOLS = [
       required: ["project", "title", "options"],
     },
   },
+  {
+    name: "bench_summary",
+    description: "Return live Open-Bench-2027 comparison summary (pass rate, median wall time, tokens/pass, null-honest buckets) from COMPARISON.json.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        refresh: { type: "boolean", description: "Rebuild COMPARISON.json from runs/run-*/results.json before reading (default false)" },
+      },
+    },
+  },
+  {
+    name: "bench_run_local",
+    description: "Run Open-Bench-2027 selftest or a $0 local/free benchmark (ollama or opencode/*-free only; never spends paid quota).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        selftest: { type: "boolean", description: "Run zero-model-call deterministic selftest (default false)" },
+        adapter: { type: "string", enum: ["ollama", "opencode"], description: "Local/free adapter (ollama or opencode)" },
+        model: { type: "string", description: "Model id (required unless selftest=true; opencode must end in -free)" },
+        run_id: { type: "string", description: "Optional run identifier" },
+        timeout: { type: "number", description: "Per-task timeout seconds (10-300, default 90)" },
+      },
+    },
+  },
 ];
 
 function send(msg) {
@@ -695,6 +720,14 @@ async function handleRequest(req) {
       else if (name === "brain_search_components") data = searchComponents(args.query, args.limit);
       else if (name === "brain_get_ops_state") data = getOpsState();
       else if (name === "brain_log_decision") data = logDecision(args);
+      else if (name === "bench_summary") data = getBenchSummary({ refresh: Boolean(args.refresh) });
+      else if (name === "bench_run_local") data = runBenchLocal({
+        selftest: Boolean(args.selftest),
+        adapter: args.adapter,
+        model: args.model,
+        runId: args.run_id,
+        timeout: args.timeout,
+      });
       else throw new Error(`Unknown tool: ${name}`);
 
       send({

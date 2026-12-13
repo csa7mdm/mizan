@@ -1,0 +1,15 @@
+{
+  "id": "t10-diff-patch-count",
+  "title": "Count added/removed lines and files from unified diff",
+  "category": "data-extract",
+  "max_input_tokens": 2000,
+  "prompt": "Analyze the unified diff below. Count added lines (starting with `+`, excluding `+++` file headers), count removed lines (starting with `-`, excluding `---` file headers), and list the modified file paths in order (strip the `b/` prefix from `+++ b/...`). Return ONLY JSON `{\"added\": N, \"removed\": M, \"files\": [...]}`.\n\n```diff\n--- a/src/math.js\n+++ b/src/math.js\n@@ -1,3 +1,4 @@\n export function add(a, b) {\n-  return a - b;\n+  return a + b;\n }\n+export const ZERO = 0;\n--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,1 @@\n # Math\n-Old line\n```",
+  "checker": {
+    "type": "json_equal",
+    "expected": { "added": 2, "removed": 2, "files": ["src/math.js", "README.md"] }
+  },
+  "selftest": {
+    "valid_output": "{\"added\": 2, \"removed\": 2, \"files\": [\"src/math.js\", \"README.md\"]}",
+    "invalid_output": "{\"added\": 4, \"removed\": 4, \"files\": [\"src/math.js\", \"README.md\"]}"
+  }
+}
