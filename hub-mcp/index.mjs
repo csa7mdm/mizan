@@ -5,7 +5,10 @@
  * Security invariants:
  *  - Transport is strictly stdio (zero network ports -> immune to browser DNS rebinding & CSRF).
  *  - Strictly 4 lean tools to protect agent fixed-prefix token budget.
- *  - File access strictly sandboxed to BRAIN_ROOT and optional SHARED_COMPONENTS_DIR.
+ *  - File access strictly confined to BRAIN_ROOT by default; external catalogs require explicit
+ *    BRAIN_SHARED_COMPONENTS_DIR / BRAIN_AGENTS_DIR or MIZAN_ALLOW_EXTERNAL_CATALOGS=1
+ *    (and MIZAN_STRICT_CONFINEMENT=1 blocks all paths outside BRAIN_ROOT).
+ *  - SQLite FTS5 index supports ephemeral in-memory mode via MIZAN_HUB_MEMORY=1.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -19,8 +22,46 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const BRAIN_ROOT = process.env.BRAIN_ROOT || path.resolve(__dirname, "..");
 const OPS_DIR = path.join(BRAIN_ROOT, "ops");
-const SHARED_DIR = resolveComponent("shared-components", { envVar: "BRAIN_SHARED_COMPONENTS_DIR", brainRoot: BRAIN_ROOT });
-const AGENTS_DIR = resolveComponent("agents", { envVar: "BRAIN_AGENTS_DIR", brainRoot: BRAIN_ROOT });
+
+function safeRealpath(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+export function isInsideRoot(candidate, root) {
+  if (!candidate || !root) return false;
+  const realRoot = safeRealpath(root);
+  const realCand = safeRealpath(candidate);
+  const rel = path.relative(realRoot, realCand);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+export function resolveConfinedCatalog(name, envVar, { brainRoot = BRAIN_ROOT, env = process.env } = {}) {
+  const strict = env.MIZAN_STRICT_CONFINEMENT === "1";
+  const allowExternal = !strict && env.MIZAN_ALLOW_EXTERNAL_CATALOGS === "1";
+  const explicitEnv = Boolean(envVar && env[envVar] && String(env[envVar]).trim());
+
+  // 1. Prefer in-root catalog first when no explicit override is set
+  if (!explicitEnv) {
+    const inRoot = path.join(brainRoot, name);
+    try {
+      if (fs.existsSync(inRoot) && isInsideRoot(inRoot, brainRoot)) return inRoot;
+    } catch {}
+  }
+
+  // 2. Resolve via standard component resolver, then enforce root confinement
+  const resolved = resolveComponent(name, { envVar, brainRoot });
+  if (!resolved) return null;
+  if (isInsideRoot(resolved, brainRoot)) return resolved;
+  if (!strict && (allowExternal || explicitEnv)) return resolved;
+  return null;
+}
+
+const SHARED_DIR = resolveConfinedCatalog("shared-components", "BRAIN_SHARED_COMPONENTS_DIR");
+const AGENTS_DIR = resolveConfinedCatalog("agents", "BRAIN_AGENTS_DIR");
 const SERVER_INFO = { name: "brain-v2-hub-mcp", version: "1.1.0" };
 const PROTOCOL_VERSION = "2024-11-05";
 const INDEX_SCHEMA_VERSION = "2";

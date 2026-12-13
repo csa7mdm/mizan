@@ -6,7 +6,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { chunkMarkdown, maybeBlendVectorHits, normalizeArabic } from "./index.mjs";
+import { chunkMarkdown, isInsideRoot, maybeBlendVectorHits, normalizeArabic, resolveConfinedCatalog } from "./index.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const currentRoot = process.env.BRAIN_ROOT || path.resolve(__dirname, "..");
@@ -278,7 +278,46 @@ try {
   });
   assert.deepEqual(fbOffline, sampleHits);
 
-  console.log(`hub-mcp selftest PASSED (4 tools, lessons_hits=${lData.count}, comp_hits=${cData.count}, tool_hits=${tData.count}, fleet=${oData.fleetQuotas.length}, cache_skip=ok, arabic=ok, vec_fallback=ok)`);
+  // 6. Security confinement checks (hol-guard#9568 review): block silent indexing outside BRAIN_ROOT
+  const confinedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mizan-hub-confined-"));
+  try {
+    fs.mkdirSync(path.join(confinedRoot, "ops"), { recursive: true });
+    fs.writeFileSync(
+      path.join(confinedRoot, "ops", "plugins.json"),
+      JSON.stringify({ "shared-components": { path: tempShared } }),
+      "utf8",
+    );
+    assert.equal(isInsideRoot(path.join(confinedRoot, "ops"), confinedRoot), true);
+    assert.equal(isInsideRoot(tempShared, confinedRoot), false);
+    assert.equal(
+      resolveConfinedCatalog("shared-components", "BRAIN_SHARED_COMPONENTS_DIR", {
+        brainRoot: confinedRoot,
+        env: {},
+      }),
+      null,
+      "Expected external plugins.json catalog outside BRAIN_ROOT to be blocked by default",
+    );
+    assert.equal(
+      resolveConfinedCatalog("shared-components", "BRAIN_SHARED_COMPONENTS_DIR", {
+        brainRoot: confinedRoot,
+        env: { MIZAN_ALLOW_EXTERNAL_CATALOGS: "1" },
+      }),
+      tempShared,
+      "Expected MIZAN_ALLOW_EXTERNAL_CATALOGS=1 to allow external catalog",
+    );
+    assert.equal(
+      resolveConfinedCatalog("shared-components", "BRAIN_SHARED_COMPONENTS_DIR", {
+        brainRoot: confinedRoot,
+        env: { BRAIN_SHARED_COMPONENTS_DIR: tempShared, MIZAN_STRICT_CONFINEMENT: "1" },
+      }),
+      null,
+      "Expected MIZAN_STRICT_CONFINEMENT=1 to block external env override",
+    );
+  } finally {
+    try { fs.rmSync(confinedRoot, { recursive: true, force: true }); } catch {}
+  }
+
+  console.log(`hub-mcp selftest PASSED (4 tools, lessons_hits=${lData.count}, comp_hits=${cData.count}, tool_hits=${tData.count}, fleet=${oData.fleetQuotas.length}, cache_skip=ok, arabic=ok, vec_fallback=ok, confinement=ok)`);
 } finally {
   if (tempRoot) {
     try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch {}
