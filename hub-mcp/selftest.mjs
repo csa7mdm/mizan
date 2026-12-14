@@ -162,7 +162,12 @@ try {
     assert.equal(init.result.serverInfo.name, "brain-v2-hub-mcp");
 
     const list = await client1.call("tools/list");
-    assert.equal(list.result.tools.length, 6, "Expected strictly 6 MCP tools");
+    assert.equal(list.result.tools.length, 7, "Expected strictly 7 MCP tools");
+
+    const diskRes = await client1.call("tools/call", { name: "brain_disk_guard", arguments: { include_processes: false } });
+    const diskData = JSON.parse(diskRes.result.content[0].text);
+    assert.equal(diskData.schema, "mizan.disk.guard.v1", "Expected brain_disk_guard schema");
+    assert.ok(Array.isArray(diskData.drives), "Expected drives array in brain_disk_guard");
 
     const benchSelfRes = await client1.call("tools/call", { name: "bench_run_local", arguments: { selftest: true } });
     const benchSelfData = JSON.parse(benchSelfRes.result.content[0].text);

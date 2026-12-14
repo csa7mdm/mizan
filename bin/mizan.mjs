@@ -232,6 +232,8 @@ if (cmd === "start") {
   process.exit(runNode("ops/daemon.mjs", rest));
 } else if (cmd === "bench") {
   process.exit(runNode("hub-mcp/bench-tool.mjs", rest));
+} else if (cmd === "disk-guard") {
+  process.exit(runNode("ops/disk-guard.mjs", rest));
 } else if (cmd === "performance") {
   const pyBin = process.platform === "win32" ? "python" : "python3";
   const mapped = [...rest];
@@ -267,6 +269,7 @@ if (cmd === "start") {
     ["ops/mizan-update.mjs", "--selftest"],
     ["06-VENTURE-OS/packs/product-vibe-engineer/selftest.mjs"],
     ["action-center/mcp-selftest.mjs"],
+    ["ops/disk-guard-selftest.mjs"],
   ];
   const nodeTestFiles = [
     "ops/daemon.test.mjs",
