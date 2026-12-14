@@ -32,11 +32,12 @@ const DOMAIN_DEFAULT_POLICY = {
 };
 
 function norm(v) {
-  return String(v ?? '')
+  let s = String(v ?? '')
     .trim()
     .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .replace(/\/+$/, '');
+    .replace(/\s+/g, ' ');
+  while (s.endsWith('/')) s = s.slice(0, -1);
+  return s;
 }
 
 export function computeActionKey({ domain, target, action, window = '' }) {
