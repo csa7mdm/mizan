@@ -234,6 +234,8 @@ if (cmd === "start") {
   process.exit(runNode("hub-mcp/bench-tool.mjs", rest));
 } else if (cmd === "disk-guard") {
   process.exit(runNode("ops/disk-guard.mjs", rest));
+} else if (cmd === "guard") {
+  process.exit(runNode("ops/action-guard.mjs", rest));
 } else if (cmd === "performance") {
   const pyBin = process.platform === "win32" ? "python" : "python3";
   const mapped = [...rest];
@@ -270,6 +272,7 @@ if (cmd === "start") {
     ["06-VENTURE-OS/packs/product-vibe-engineer/selftest.mjs"],
     ["action-center/mcp-selftest.mjs"],
     ["ops/disk-guard-selftest.mjs"],
+    ["ops/action-guard-selftest.mjs"],
   ];
   const nodeTestFiles = [
     "ops/daemon.test.mjs",
@@ -328,6 +331,7 @@ if (cmd === "start") {
       "  mizan sync-feed [--source] Sync Ed25519-signed community lessons into knowledge/community/\n" +
       "  mizan distill [flags]      Run Fail-Closed Privacy Distiller (--preview/--sign/--verify/--scan-md)\n" +
       "  mizan breaker [flags]      Hard Circuit Breaker (--record-failure/--reset/--status)\n" +
+      "  mizan guard <claim|stage|complete|fail|check|radar|list>  3-tier cross-agent SHA-256 idempotency gate\n" +
       "  mizan log-milestone [args] Emit isolated build-log fact to repo + social-hub inbox\n" +
       "  mizan agents [list|recommend <repo>]  Browse or auto-recommend specialized agents/packs\n" +
       "  mizan prepare <repo>       Generate .mizan/toolbox.json with domains, MCPs & agent packs\n" +

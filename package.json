@@ -22,6 +22,8 @@
     "bin/",
     "action-center/",
     "hub-mcp/",
+    "ops/action-guard.mjs",
+    "ops/action-guard-selftest.mjs",
     "ops/backup-audit.mjs",
     "ops/circuit-breaker.mjs",
     "ops/daemon.mjs",
