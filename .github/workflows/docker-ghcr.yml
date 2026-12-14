@@ -35,11 +35,15 @@ jobs:
         run: echo "$GHCR_TOKEN" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
 
       - name: Log in to Docker Hub (optional mirror when secrets configured)
-        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
         env:
           DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
           DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: echo "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
+        run: |
+          if [ -n "$DH_USER" ] && [ -n "$DH_TOKEN" ]; then
+            echo "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
+          else
+            echo "Docker Hub secrets not configured; skipping mirror login."
+          fi
 
       - name: Extract package version
         id: meta
