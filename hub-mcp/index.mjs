@@ -17,6 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { resolveComponent } from "../ops/paths.mjs";
 import { buildFleetTree, buildMizanTakeoverPayload } from "../ops/super-view-core.mjs";
+import { runDiskGuard } from "../ops/disk-guard.mjs";
 import { getBenchSummary, runBenchLocal } from "./bench-tool.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -625,6 +626,17 @@ const TOOLS = [
     },
   },
   {
+    name: "brain_disk_guard",
+    description: "0-token SSD longevity & collision guard: reports drive free% + estimated WAF cliff (<15% warn), .git-in-sync-boundary hazards, and live coding-agent write churn (GB written).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target_dir: { type: "string", description: "Optional workspace path to audit for .git-in-sync-boundary hazards" },
+        include_processes: { type: "boolean", description: "Include live OS agent write-churn process scan (default true)" },
+      },
+    },
+  },
+  {
     name: "bench_summary",
     description: "Return live Open-Bench-2027 comparison summary (pass rate, median wall time, tokens/pass, null-honest buckets) from COMPARISON.json.",
     inputSchema: {
@@ -761,6 +773,11 @@ async function handleRequest(req) {
       else if (name === "brain_search_components") data = searchComponents(args.query, args.limit);
       else if (name === "brain_get_ops_state") data = getOpsState();
       else if (name === "brain_log_decision") data = logDecision(args);
+      else if (name === "brain_disk_guard") data = runDiskGuard({
+        targetDir: args.target_dir || process.cwd(),
+        brainRoot: BRAIN_ROOT,
+        includeProcesses: args.include_processes !== false,
+      });
       else if (name === "bench_summary") data = getBenchSummary({ refresh: Boolean(args.refresh) });
       else if (name === "bench_run_local") data = runBenchLocal({
         selftest: Boolean(args.selftest),
