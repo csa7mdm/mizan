@@ -251,6 +251,8 @@ if (cmd === "start") {
     env: resolveBrainEnv(),
   });
   process.exit(pyRes.status ?? 1);
+} else if (cmd === "persona") {
+  process.exit(runNode("ops/persona-factory.mjs", rest));
 } else if (cmd === "test") {
   const nodeSuites = [
     ["hub-mcp/selftest.mjs"],
@@ -273,6 +275,7 @@ if (cmd === "start") {
     ["action-center/mcp-selftest.mjs"],
     ["ops/disk-guard-selftest.mjs"],
     ["ops/action-guard-selftest.mjs"],
+    ["ops/persona-factory-selftest.mjs"],
   ];
   const nodeTestFiles = [
     "ops/daemon.test.mjs",
@@ -332,6 +335,7 @@ if (cmd === "start") {
       "  mizan distill [flags]      Run Fail-Closed Privacy Distiller (--preview/--sign/--verify/--scan-md)\n" +
       "  mizan breaker [flags]      Hard Circuit Breaker (--record-failure/--reset/--status)\n" +
       "  mizan guard <claim|stage|complete|fail|check|radar|list>  3-tier cross-agent SHA-256 idempotency gate\n" +
+      "  mizan persona <list|sync-registry|verify-registry|export-a2a|find|check-slot|audit-calendar|scale-check>  APRS v1.0 Zero-Idle Persona Factory\n" +
       "  mizan log-milestone [args] Emit isolated build-log fact to repo + social-hub inbox\n" +
       "  mizan agents [list|recommend <repo>]  Browse or auto-recommend specialized agents/packs\n" +
       "  mizan prepare <repo>       Generate .mizan/toolbox.json with domains, MCPs & agent packs\n" +
