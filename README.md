@@ -32,6 +32,8 @@
   </p>
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-csa7mdm-mizan-64df7393/badge.svg)](https://www.tensorblock.co/mcp/servers/github-csa7mdm-mizan-64df7393)
+
 ## Try v1.4.0 in 10 Seconds (Zero-Dep Docker or npx)
 
 ```bash
