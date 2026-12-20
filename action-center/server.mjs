@@ -18,7 +18,7 @@ import {
 import { resolveComponent, resolvePlugin } from "../ops/paths.mjs";
 import { RUN_ID_RE, TRANSITIONS, agentForCli, annotateRun, appendGuidance, cliFor, cliForAgent, pickPersona, computeKpis, createRuns, humanizeTail, loadRuns, planRun, redact, runDir, stageEtaStats, transition, workerPrompt } from "../ops/mission-runner.mjs";
 import { decide, logHealEvent, nextHealthyAgent, singleFlight, summarizeFailure, writeRolloverHandoff } from "../ops/watchdog.mjs";
-import { computeZeroTokenQuotaReport } from "../ops/quota-meter.mjs";
+import { Worker } from "node:worker_threads";
 import { getSwitchboardState, toggleMcp, toggleSkill } from "../ops/switchboard.mjs";
 import {
   buildOtpAuthUri,
@@ -2216,17 +2216,21 @@ function loadEnterprisePolicy() {
 
 let cachedQuotaMeter = null;
 let cachedQuotaMeterAt = 0;
+let quotaMeterBusy = false;
+function refreshQuotaMeter() {
+  if (quotaMeterBusy) return;
+  quotaMeterBusy = true;
+  try {
+    const w = new Worker(new URL("../ops/quota-meter-worker.mjs", import.meta.url), { workerData: { brainRoot: BRAIN_ROOT } });
+    w.once("message", (m) => { if (m?.ok) { cachedQuotaMeter = m.report; cachedQuotaMeterAt = Date.now(); } });
+    w.once("error", () => {});
+    w.once("exit", () => { quotaMeterBusy = false; });
+  } catch { quotaMeterBusy = false; }
+}
+// Stale-while-revalidate: never block a request on the transcript scan; first call returns an empty meter.
 function getCachedQuotaMeter() {
-  const now = Date.now();
-  if (!cachedQuotaMeter || now - cachedQuotaMeterAt > 60_000) {
-    try {
-      cachedQuotaMeter = computeZeroTokenQuotaReport({ brainRoot: BRAIN_ROOT, persistStats: true });
-      cachedQuotaMeterAt = now;
-    } catch {
-      cachedQuotaMeter = cachedQuotaMeter || { zeroTokens: true, agents: {} };
-    }
-  }
-  return cachedQuotaMeter;
+  if (!cachedQuotaMeter || Date.now() - cachedQuotaMeterAt > 60_000) refreshQuotaMeter();
+  return cachedQuotaMeter || { zeroTokens: true, agents: {}, warming: true };
 }
 
 let fullStateCache = { ts: 0, sig: "", data: null };

@@ -107,13 +107,13 @@ function createFakeKernel() {
   return { server, state };
 }
 
-async function waitForServer(url, token, timeoutMs = 60000) {
+async function waitForServer(url, token, timeoutMs = 8000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
       const res = await fetch(`${url}/api/state`, {
         headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(30000),
+        signal: AbortSignal.timeout(1000),
       });
       if (res.ok) return await res.json();
     } catch {}
