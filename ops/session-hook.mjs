@@ -118,7 +118,10 @@ function normalizePathKey(p) {
   if (!s) return "";
   const isWinAbs = /^[A-Za-z]:[\\/]/.test(s);
   const raw = isWinAbs ? s : path.resolve(s);
-  return raw.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const key = raw.replace(/\\/g, "/");
+  let end = key.length; // a loop, because /\/+$/ is quadratic on long runs of "/"
+  while (end > 0 && key[end - 1] === "/") end--;
+  return key.slice(0, end).toLowerCase();
 }
 
 export function resolveProjectName(cwd) {
