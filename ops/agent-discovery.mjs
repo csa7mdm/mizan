@@ -67,10 +67,17 @@ export function discover({platform=process.platform,home=os.homedir(),applicatio
   }
   const bins=pathEnv.split(win?';':':').filter(Boolean)
   if(bins.length>128)warn('path-limit')
+  // Links are followed here only: npm and Homebrew install every command as one, and the shell would run it.
+  function command(p){
+    try{
+      const s=fs.statSync(p,{throwIfNoEntry:false})
+      return !!(s?.isFile()&&s.size>0&&(win||(s.mode&0o111)))
+    }catch{return false}
+  }
   function onPath(name){
     return bins.slice(0,128).some(folder=>{
       if(!local(folder)){warn('non-local-or-relative');return false}
-      return (win?['.exe','.cmd','.ps1','.bat']:['']).some(suffix=>file(path.join(folder,name+suffix)))
+      return (win?['.exe','.cmd','.ps1','.bat']:['']).some(suffix=>command(path.join(folder,name+suffix)))
     })
   }
   const agent=name=>({pathCandidate:onPath(name),desktopHost:false,embeddedCandidates:0,

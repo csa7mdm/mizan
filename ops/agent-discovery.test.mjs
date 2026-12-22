@@ -7,7 +7,7 @@ import cp from 'node:child_process'
 import {syncBuiltinESMExports} from 'node:module'
 import {discover} from './agent-discovery.mjs'
 function fixture(t){
- const base=fs.mkdtempSync(path.join(os.tmpdir(),'ميزان private-fixture-'))
+ const base=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'ميزان private-fixture-')) // on macOS the temp folder is behind a link
  t.after(()=>fs.rmSync(base,{force:true,recursive:true}))
  const home=path.join(base,'owner'),applications=path.join(base,'Applications')
  const executable=new Set()
@@ -84,6 +84,13 @@ test('independent PATH evidence',t=>{
  add(path.join(base,'codex.exe'))
  const r=discover({...cfg,platform:'win32',packages:[],pathEnv:base})
  assert(r.agents.codex.pathCandidate);assert.equal(r.agents.codex.embeddedCandidates,0)
+})
+test('a command installed through a link is on PATH',t=>{
+ const {cfg,base,add}=fixture(t),win=process.platform==='win32'
+ add(path.join(base,'lib',win?'codex.exe':'codex'));fs.symlinkSync(path.join(base,'lib'),path.join(base,'bin'),'junction')
+ const scan=dir=>discover({...cfg,platform:process.platform,packages:[],pathEnv:dir}).agents
+ assert(scan(path.join(base,'bin')).codex.pathCandidate);assert.equal(scan(path.join(base,'bin')).claude.pathCandidate,false)
+ if(!win){fs.mkdirSync(path.join(base,'one'));fs.symlinkSync('../lib/codex',path.join(base,'one/codex'));assert(scan(path.join(base,'one')).codex.pathCandidate)}
 })
 test('Windows store family filter and Claude cache',t=>{
  const {cfg,base,home,add}=fixture(t)
