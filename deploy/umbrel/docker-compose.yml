@@ -7,7 +7,7 @@ services:
       APP_PORT: 4321
 
   server:
-    image: ghcr.io/csa7mdm/mizan:1.5.0
+    image: ghcr.io/csa7mdm/mizan:1.7.0
     restart: on-failure
     environment:
       NODE_ENV: production
