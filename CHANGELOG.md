@@ -2,7 +2,7 @@
 
 Mizan follows [semantic versioning](https://semver.org). Versions before 1.6.0 are described in the [GitHub releases](https://github.com/csa7mdm/mizan/releases).
 
-## 1.7.0 (not released yet)
+## 1.7.0 (2026-12-22)
 
 One local work log for Claude Code, Codex and Antigravity. See the [release notes](docs/releases/v1.7.0.md).
 
