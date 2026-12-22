@@ -8,11 +8,13 @@
  *
  * Always exits 0 so it can never block or break a Claude Code turn.
  */
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveGitRoot } from "./usage-core.mjs";
 import { prepareWorkspace } from "./prepare-workspace.mjs";
+import { recordWork } from "./work-log.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -119,7 +121,7 @@ function normalizePathKey(p) {
   return raw.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
-function resolveProjectName(cwd) {
+export function resolveProjectName(cwd) {
   if (!cwd) return "Brain v2";
   const normCwd = normalizePathKey(cwd);
   const md = safeRead(path.join(BRAIN_ROOT, "active-projects.md"));
@@ -360,6 +362,13 @@ async function main() {
     const rawId = String(payload.session_id || "").replace(/[^A-Za-z0-9_-]/g, "");
     if (!rawId) return;
     const sessionId = `CC-${rawId.slice(0, 12)}`;
+    // Session, task, files, checks, owner and approvals. Must never break the turn or the steps below.
+    try { recordWork(path.join(LOG_DIR, "WORK-LOG.jsonl"), payload, { project: resolveProjectName(payload.cwd) }); } catch {}
+    // Seal new log lines (and share them if a folder is set) without making the session wait.
+    if (process.env.MIZAN_TEST_MODE !== "1" && ["SessionStart", "Stop", "SessionEnd"].includes(payload.hook_event_name)) {
+      spawn(process.execPath, [path.join(__dirname, "agent-log.mjs"), "sync"], { detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, BRAIN_ROOT } })
+        .on("error", () => {}).unref();
+    }
     const hookEv0 = String(payload.hook_event_name || process.argv[2] || "").trim();
 
     // Fast path: one read-modify-write, no transcript/card/alert work, no stdout.

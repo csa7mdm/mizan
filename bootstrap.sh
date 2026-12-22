@@ -46,7 +46,7 @@ node "$ROOT/ops/distill-selftest.mjs"
 
 if [ "$DO_CONNECT" -eq 1 ]; then
   echo "==> Auto-connecting hub-mcp across installed coding agents..."
-  node "$ROOT/hub-mcp/connect.mjs"
+  node "$ROOT/hub-mcp/connect.mjs" --agents claude,opencode,codex,cursor
 else
   echo "==> Previewing hub-mcp agent auto-connect (pass --connect to apply):"
   node "$ROOT/hub-mcp/connect.mjs" --dry-run

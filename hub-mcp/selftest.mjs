@@ -162,7 +162,7 @@ try {
     assert.equal(init.result.serverInfo.name, "brain-v2-hub-mcp");
 
     const list = await client1.call("tools/list");
-    assert.equal(list.result.tools.length, 7, "Expected strictly 7 MCP tools");
+    assert.equal(list.result.tools.length, 8, "Expected strictly 8 MCP tools");
 
     const diskRes = await client1.call("tools/call", { name: "brain_disk_guard", arguments: { include_processes: false } });
     const diskData = JSON.parse(diskRes.result.content[0].text);
