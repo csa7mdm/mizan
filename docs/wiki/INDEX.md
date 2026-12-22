@@ -24,7 +24,6 @@ Welcome to the central index for **Mizan OS (`v1.4.0`)** architecture guides, op
 | Document | Purpose | Link |
 | :--- | :--- | :--- |
 | **Docker & Organic Launch** | Non-root container quickstart, GHCR/Docker Hub/MCP registries, blue-green upgrades | [DOCKER-ORGANIC-LAUNCH.md](../DOCKER-ORGANIC-LAUNCH.md) |
-| **Standard Layout** | Machine registry (`ops/plugins.json`) and cross-component path resolution | [STANDARD-LAYOUT.md](../STANDARD-LAYOUT.md) |
 | **Enterprise One-Pager** | Problem, solution, verified metrics, deployment, and licensing summary | [ONE-PAGER.md](../ONE-PAGER.md) |
 | **Grant & Investor Pack** | Technical moat, `$0/mo` baseline unit economics, security posture, commercial path | [GRANT-AND-INVESTOR-PACK.md](../GRANT-AND-INVESTOR-PACK.md) |
 | **Engineering Build Log** | Raw verified wave-by-wave engineering milestones for `v1.4.0` | [build-log.md](../build-log.md) |
