@@ -6,7 +6,12 @@ import path from "node:path";
 import { prepareWorkspace, recordNextSessionSignal } from "./prepare-workspace.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mizan-prep-"));
+const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), "mizan-prep-brain-"));
 try {
+  // Hermetic knowledge dir: the public repo does not ship private knowledge/*.md files
+  fs.mkdirSync(path.join(tmpBrain, "knowledge"), { recursive: true });
+  for (const f of ["supabase.md", "social-publishing.md"]) fs.writeFileSync(path.join(tmpBrain, "knowledge", f), `# ${f}\n`);
+
   // Synthetic project with Node + Supabase + git repo
   fs.mkdirSync(path.join(tmp, ".git", "info"), { recursive: true });
   fs.mkdirSync(path.join(tmp, "supabase"), { recursive: true });
@@ -21,7 +26,7 @@ try {
   assert.deepEqual(sig.mcps, ["figma", "playwright"]);
 
   // Prepare workspace with a first-prompt hint for social publishing
-  const { toolbox, toolboxPath, gitExcluded } = prepareWorkspace(tmp, { prompt: "Need to publish a LinkedIn thread about our release" });
+  const { toolbox, toolboxPath, gitExcluded } = prepareWorkspace(tmp, { prompt: "Need to publish a LinkedIn thread about our release", brainRoot: tmpBrain });
   assert.ok(fs.existsSync(toolboxPath), ".mizan/toolbox.json written");
   assert.ok(toolbox.domains.includes("node"));
   assert.ok(toolbox.domains.includes("frontend"), "sniffed react from package.json");
@@ -45,4 +50,5 @@ try {
   console.log(`PASS: ops/prepare-workspace-selftest.mjs (domains=${toolbox.domains.join(",")}, onDemandMcps=${toolbox.projectOnDemandMcps.length}, knowledge=${toolbox.knowledgeFiles.length})`);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
+  fs.rmSync(tmpBrain, { recursive: true, force: true });
 }

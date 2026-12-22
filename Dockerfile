@@ -14,6 +14,7 @@ COPY bin/ ./bin/
 COPY action-center/ ./action-center/
 COPY hub-mcp/ ./hub-mcp/
 COPY ops/*.mjs ops/POLICY.example.json ops/UI-FEATURES.json ./ops/
+COPY ops/recipes/ ./ops/recipes/
 COPY feed/ ./feed/
 COPY knowledge/BROWSER-PLAYBOOK.md knowledge/MOBILE-PLAYBOOK.md knowledge/TOKEN-OPTIMAL-PLAYBOOK.md ./knowledge/
 

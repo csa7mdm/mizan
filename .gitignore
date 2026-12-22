@@ -8,6 +8,10 @@ auth.json
 
 ops/.ac-token
 ops/.notify-webhook
+ops/WORK-LOG.jsonl
+.mizan/
+ops/.connections.json*
+ops/ENV-FINGERPRINT.json
 ops/*.sqlite*
 _scratch/
 ops/.founder-telemetry.jsonl

@@ -4,7 +4,7 @@
  *
  * Security invariants:
  *  - Transport is strictly stdio (zero network ports -> immune to browser DNS rebinding & CSRF).
- *  - Strictly 4 lean tools to protect agent fixed-prefix token budget.
+ *  - A short tool list, to protect agent fixed-prefix token budget.
  *  - File access strictly confined to BRAIN_ROOT by default; external catalogs require explicit
  *    BRAIN_SHARED_COMPONENTS_DIR / BRAIN_AGENTS_DIR or MIZAN_ALLOW_EXTERNAL_CATALOGS=1
  *    (and MIZAN_STRICT_CONFINEMENT=1 blocks all paths outside BRAIN_ROOT).
@@ -17,6 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { resolveComponent } from "../ops/paths.mjs";
 import { buildFleetTree, buildMizanTakeoverPayload } from "../ops/super-view-core.mjs";
+import { reportRow } from "../ops/work-log.mjs";
 import { runDiskGuard } from "../ops/disk-guard.mjs";
 import { getBenchSummary, runBenchLocal } from "./bench-tool.mjs";
 
@@ -64,6 +65,10 @@ export function resolveConfinedCatalog(name, envVar, { brainRoot = BRAIN_ROOT, e
 
 const SHARED_DIR = resolveConfinedCatalog("shared-components", "BRAIN_SHARED_COMPONENTS_DIR");
 const AGENTS_DIR = resolveConfinedCatalog("agents", "BRAIN_AGENTS_DIR");
+const INSTRUCTIONS = "When you finish, fail or get stuck on a task the user gave you, call mizan_report once. Never report a check as passed unless you ran it and saw it pass.";
+const REPORT_SESSION = `RP-${crypto.randomUUID().slice(0, 12)}`;
+let clientName = "";
+const reporter = () => clientName.toLowerCase().match(/codex|antigravity|cursor|opencode|claude/)?.[0].replace("claude", "claude-code") || clientName.replace(/[^\w.-]/g, "").slice(0, 40) || "unknown";
 const SERVER_INFO = { name: "brain-v2-hub-mcp", version: "1.1.0" };
 const PROTOCOL_VERSION = "2024-11-05";
 const INDEX_SCHEMA_VERSION = "2";
@@ -582,6 +587,22 @@ function logDecision(args) {
 
 const TOOLS = [
   {
+    name: "mizan_report",
+    description: "Tell the user's local work log what you did. Call once when a task ends, fails or is blocked. Recorded as your report, not as proof.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: { type: "string", description: "What the user asked for, in one line" },
+        status: { type: "string", enum: ["done", "failed", "blocked"] },
+        project: { type: "string", description: "Name of the project folder" },
+        files: { type: "array", items: { type: "string" }, description: "Files you changed" },
+        check: { type: "object", properties: { command: { type: "string" }, result: { type: "string", enum: ["passed", "failed", "not run"] } }, description: "The last check you ran on this work" },
+        approval: { type: "string", description: "What you needed the user's approval for, if anything" },
+      },
+      required: ["task", "status"],
+    },
+  },
+  {
     name: "brain_search_lessons",
     description: "Search Brain v2 lessons + knowledge/ playbooks (browser, mobile ADB/Wi-Fi/iOS, token-optimal patterns) via FTS5 before starting a risky task.",
     inputSchema: {
@@ -687,12 +708,14 @@ async function handleRequest(req) {
 
   if (method === "initialize") {
     const requested = params?.protocolVersion;
+    clientName = String(params?.clientInfo?.name || "");
     send({
       jsonrpc: "2.0",
       id,
       result: {
         protocolVersion: requested === "2026-07-28" ? "2026-07-28" : PROTOCOL_VERSION,
         capabilities: { tools: {}, prompts: {} },
+        instructions: INSTRUCTIONS,
         serverInfo: SERVER_INFO,
       },
     });
@@ -769,7 +792,13 @@ async function handleRequest(req) {
     const args = params?.arguments || {};
     try {
       let data;
-      if (name === "brain_search_lessons") data = await searchLessons(args.query, args.limit);
+      if (name === "mizan_report") {
+        if (typeof args.task !== "string" || !args.task.trim()) throw new Error("task is required");
+        const row = reportRow(args, { agent: reporter(), session: REPORT_SESSION });
+        fs.appendFileSync(path.join(process.env.MIZAN_LOG_DIR || path.join(BRAIN_ROOT, "ops"), "WORK-LOG.jsonl"), JSON.stringify(row) + "\n");
+        data = { ok: true, recorded: "as your report, not as proof" };
+      }
+      else if (name === "brain_search_lessons") data = await searchLessons(args.query, args.limit);
       else if (name === "brain_search_components") data = searchComponents(args.query, args.limit);
       else if (name === "brain_get_ops_state") data = getOpsState();
       else if (name === "brain_log_decision") data = logDecision(args);

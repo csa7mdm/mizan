@@ -7,15 +7,20 @@
  *  - OpenCode    (`~/.config/opencode/opencode.json`)
  *  - Codex       (`~/.codex/config.toml` surgical section update)
  *  - Cursor      (`~/.cursor/mcp.json`)
+ *  - Antigravity (`~/.gemini/config/mcp_config.json`), only when named or chosen
  *
  * Zero external dependencies. Idempotent, atomic writes, supports `--dry-run`,
- * `--status`, `--remove`, `--agents claude,opencode,codex,cursor`, and `--no-cli`.
+ * `--status`, `--remove`, `--agents claude,opencode,codex,cursor,antigravity`, and `--no-cli`.
+ *
+ * With no options it shows the tools on this machine and lets you choose. `--hooks` also records each chosen
+ * tool's work in the Mizan log (Claude Code, Codex and Antigravity). The dashboard and scripts pass options and skip the list.
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { RECIPES, hookState, setHooks, writeAtomic } from "../ops/connections.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -25,9 +30,12 @@ const IS_NPX_CACHE =
   process.env.MIZAN_CONNECT_MODE === "npx" ||
   /[\\/]_npx[\\/]|[\\/]npm-cache[\\/]/i.test(INDEX_PATH);
 const MCP_CMD = IS_NPX_CACHE ? "npx" : "node";
-const MCP_ARGS = IS_NPX_CACHE ? ["-y", "mizan-os", "mcp"] : [INDEX_PATH];
+// An npm install goes through the CLI, which keeps the data outside the package folder that npm replaces.
+const MCP_ARGS = IS_NPX_CACHE ? ["-y", "mizan-os", "mcp"]
+  : /[\\/]node_modules[\\/]/.test(INDEX_PATH) ? [path.resolve(__dirname, "../bin/mizan.mjs"), "mcp"] : [INDEX_PATH];
 const HOME_DIR = process.env.BRAIN_CONNECT_HOME || os.homedir();
-const ALL_AGENTS = ["claude", "opencode", "codex", "cursor"];
+const ALL_AGENTS = ["claude", "opencode", "codex", "cursor"]; // what a script gets when it names none
+const KNOWN_AGENTS = [...ALL_AGENTS, "antigravity"];
 
 function parseArgs(argv) {
   const opts = {
@@ -36,6 +44,7 @@ function parseArgs(argv) {
     remove: false,
     noCli: false,
     json: false,
+    hooks: false,
     agents: [...ALL_AGENTS],
   };
   for (let i = 0; i < argv.length; i++) {
@@ -45,26 +54,28 @@ function parseArgs(argv) {
     else if (a === "--remove") opts.remove = true;
     else if (a === "--no-cli") opts.noCli = true;
     else if (a === "--json") opts.json = true;
+    else if (a === "--hooks") opts.hooks = true;
     else if (a === "--agents" || a === "--agent") {
       const val = argv[++i] || "";
       opts.agents = val
         .split(",")
         .map((s) => s.trim().toLowerCase())
-        .filter((s) => ALL_AGENTS.includes(s));
+        .filter((s) => KNOWN_AGENTS.includes(s));
     } else if (a === "--help" || a === "-h") {
       console.log(`Usage: node hub-mcp/connect.mjs [options]
 Options:
   --dry-run                Preview changes without writing files
   --status                 Check current connection state for all agents
   --remove                 Disconnect ${SERVER_NAME} from selected agents
-  --agents <list>          Comma-separated subset of: ${ALL_AGENTS.join(",")}
+  --agents <list>          Comma-separated subset of: ${KNOWN_AGENTS.join(",")}
+  --hooks                  Also record their work in the Mizan log (${Object.keys(RECIPES).join(", ")})
   --no-cli                 Edit ~/.claude.json directly instead of calling claude CLI
   --json                   Output machine-readable JSON summary`);
       process.exit(0);
     }
   }
   if (!opts.agents.length) {
-    throw new Error(`No valid agents specified. Valid: ${ALL_AGENTS.join(", ")}`);
+    throw new Error(`No valid agents specified. Valid: ${KNOWN_AGENTS.join(", ")}`);
   }
   return opts;
 }
@@ -83,18 +94,6 @@ function readJsonSafe(filePath) {
   const cleaned = raw.replace(/^\uFEFF/, "").trim();
   if (!cleaned) return { exists: true, data: {} };
   return { exists: true, data: JSON.parse(cleaned) };
-}
-
-function writeAtomic(filePath, content) {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
-  const bakPath = `${filePath}.mizan.bak`;
-  if (fs.existsSync(filePath) && !fs.existsSync(bakPath)) {
-    fs.copyFileSync(filePath, bakPath);
-  }
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, content, "utf8");
-  fs.renameSync(tmp, filePath);
 }
 
 function listTomlMcpNames(lines) {
@@ -304,8 +303,10 @@ function connectCodex(opts) {
   return { agent: "codex", configPath: cfgPath, status: exists ? "connected" : "created" };
 }
 
-function connectCursor(opts) {
-  const cfgPath = path.join(HOME_DIR, ".cursor", "mcp.json");
+const connectCursor = (opts) => connectMcpJson(opts, "cursor", path.join(HOME_DIR, ".cursor", "mcp.json"));
+const connectAntigravity = (opts) => connectMcpJson(opts, "antigravity", RECIPES.antigravity.mcpFile(HOME_DIR));
+
+function connectMcpJson(opts, agent, cfgPath) {
   const { exists, data } = readJsonSafe(cfgPath);
   const current = data?.mcpServers?.[SERVER_NAME];
   const expected = { command: MCP_CMD, args: MCP_ARGS };
@@ -316,29 +317,29 @@ function connectCursor(opts) {
 
   const existingNames = Object.keys(data?.mcpServers || {});
   if (opts.status) {
-    return { agent: "cursor", configPath: cfgPath, connected: isConnected, status: isConnected ? "connected" : "missing", preserved: existingNames };
+    return { agent, configPath: cfgPath, connected: isConnected, status: isConnected ? "connected" : "missing", preserved: existingNames };
   }
 
   if (opts.remove) {
-    if (!current) return { agent: "cursor", configPath: cfgPath, status: "unchanged", detail: "not present", diff: buildDiff(existingNames, "none") };
-    if (opts.dryRun) return { agent: "cursor", configPath: cfgPath, status: "would-remove", diff: buildDiff(existingNames, "remove") };
+    if (!current) return { agent, configPath: cfgPath, status: "unchanged", detail: "not present", diff: buildDiff(existingNames, "none") };
+    if (opts.dryRun) return { agent, configPath: cfgPath, status: "would-remove", diff: buildDiff(existingNames, "remove") };
     delete data.mcpServers[SERVER_NAME];
     writeAtomic(cfgPath, JSON.stringify(data, null, 2) + "\n");
-    return { agent: "cursor", configPath: cfgPath, status: "removed", diff: buildDiff(existingNames, "remove") };
+    return { agent, configPath: cfgPath, status: "removed", diff: buildDiff(existingNames, "remove") };
   }
 
   if (isConnected) {
-    return { agent: "cursor", configPath: cfgPath, status: "unchanged", detail: "already connected", diff: buildDiff(existingNames, "none") };
+    return { agent, configPath: cfgPath, status: "unchanged", detail: "already connected", diff: buildDiff(existingNames, "none") };
   }
 
   if (opts.dryRun) {
-    return { agent: "cursor", configPath: cfgPath, status: "would-connect", diff: buildDiff(existingNames, "add") };
+    return { agent, configPath: cfgPath, status: "would-connect", diff: buildDiff(existingNames, "add") };
   }
 
   if (!data.mcpServers || typeof data.mcpServers !== "object") data.mcpServers = {};
   data.mcpServers[SERVER_NAME] = expected;
   writeAtomic(cfgPath, JSON.stringify(data, null, 2) + "\n");
-  return { agent: "cursor", configPath: cfgPath, status: exists ? "connected" : "created" };
+  return { agent, configPath: cfgPath, status: exists ? "connected" : "created" };
 }
 
 const HANDLERS = {
@@ -346,20 +347,63 @@ const HANDLERS = {
   opencode: connectOpenCode,
   codex: connectCodex,
   cursor: connectCursor,
+  antigravity: connectAntigravity,
 };
 
-function main() {
+function connect(agent, opts) {
+  const r = HANDLERS[agent](opts);
+  // Removing a tool removes everything Mizan put in it.
+  if (RECIPES[agent] && (opts.remove || opts.hooks) && !opts.status) {
+    const h = setHooks(agent, !opts.remove, { dryRun: opts.dryRun });
+    r.hooks = { file: h.file, status: h.changed ? (opts.dryRun ? "would-change" : opts.remove ? "removed" : "added") : "unchanged" };
+    if (!opts.remove) r.next = RECIPES[agent].afterInstall;
+  } else if (RECIPES[agent] && opts.status) r.hooks = { status: hookState(agent) };
+  return r;
+}
+
+async function choose() {
+  const { discover } = await import("../ops/agent-discovery.mjs");
+  const { createInterface } = await import("node:readline/promises");
+  const seen = discover().agents, here = (x) => x.pathCandidate || x.desktopHost || x.embeddedCandidates > 0;
+  const tools = [["claude", "Claude Code", here(seen.claude)], ["codex", "Codex", here(seen.codex)], ["antigravity", "Antigravity", here(seen.antigravity)],
+    ["cursor", "Cursor", here(seen.cursor)], ["opencode", "OpenCode", here(seen.opencode)]].filter((t) => t[2]);
+  console.log("Tools on this machine:\n");
+  tools.forEach(([id, name], i) => {
+    const s = connect(id, { status: true });
+    const work = RECIPES[id] ? s.hooks.status : "not supported yet";
+    console.log(`  ${i + 1}. ${name.padEnd(12)} Mizan tools: ${(s.connected ? "connected" : "not connected").padEnd(14)} work log: ${work}`);
+  });
+  if (here(seen.muse)) console.log("  -  Muse app     no local way to connect yet");
+  if (!process.stdin.isTTY) return console.log("\nTo connect: mizan connect --agents claude,codex,antigravity --hooks   (add --dry-run to preview)");
+  const ask = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const picked = [...new Set((await ask.question("\nNumbers to connect, e.g. 2,3 (Enter to cancel): ")).match(/\d+/g) || [])].map((n) => tools[n - 1]?.[0]).filter(Boolean);
+    if (!picked.length) return console.log("Nothing changed.");
+    const plan = picked.map((id) => connect(id, { dryRun: true, hooks: true }));
+    if (plan.every((r) => r.status === "unchanged" && (r.hooks?.status ?? "unchanged") === "unchanged")) return console.log("Already connected. Nothing changed.");
+    console.log("\nThis will change:");
+    for (const r of plan) {
+      if (r.status !== "unchanged") console.log(`  ${r.agent}: add Mizan's tools to ${r.configPath}`);
+      if (r.hooks?.status === "would-change") console.log(`  ${r.agent}: add Mizan's lines to ${r.hooks.file}\n     It will record: ${RECIPES[r.agent].reads}.\n     If the hook stops, Mizan reads the same things from ${RECIPES[r.agent].label}'s log on this machine.`);
+    }
+    if (!/^y(es)?$/i.test((await ask.question("\nEach file is backed up first. Go ahead? (y/N) ")).trim())) return console.log("Nothing changed.");
+    for (const id of picked) { const r = connect(id, { hooks: true }); console.log(`  ${id}: ${r.status}${r.hooks ? `, work log ${r.hooks.status}` : ""}${r.next ? `\n     Next: ${r.next}` : ""}`); }
+  } finally { ask.close(); }
+}
+
+async function main() {
   if (!fs.existsSync(INDEX_PATH)) {
     console.error(`Error: hub-mcp entrypoint not found at ${INDEX_PATH}`);
     process.exit(1);
   }
+  if (process.argv.length === 2) return choose();
   const opts = parseArgs(process.argv.slice(2));
   const results = [];
   let hasError = false;
 
   for (const agent of opts.agents) {
     try {
-      results.push(HANDLERS[agent](opts));
+      results.push(connect(agent, opts));
     } catch (err) {
       hasError = true;
       results.push({ agent, status: "error", error: err?.message || String(err) });
@@ -373,11 +417,11 @@ function main() {
     console.log(`Brain v2 Hub MCP [${mode}] -> ${MCP_CMD} ${MCP_ARGS.join(" ")}`);
     for (const r of results) {
       const extra = r.detail ? ` (${r.detail})` : r.method ? ` (${r.method})` : r.error ? `: ${r.error}` : "";
-      console.log(`  - ${r.agent.padEnd(9)} ${String(r.status).padEnd(14)} ${r.configPath || ""}${extra}`);
+      console.log(`  - ${r.agent.padEnd(9)} ${String(r.status).padEnd(14)} ${r.configPath || ""}${extra}${r.hooks ? `\n      work log: ${r.hooks.status}` : ""}${r.next ? `\n      next: ${r.next}` : ""}`);
       if (opts.dryRun && r.diff) {
         const pres = r.diff.preserved.length ? r.diff.preserved.join(", ") : "(none)";
         console.log(`      preserved: ${pres}`);
-        if (r.diff.added.length) console.log(`      + added:   ${r.diff.added.join(", ")} (auto-backup: ${path.basename(r.configPath)}.mizan.bak)`);
+        if (r.diff.added.length) console.log(`      + added:   ${r.diff.added.join(", ")} (a dated backup is kept)`);
         if (r.diff.removed.length) console.log(`      - removed: ${r.diff.removed.join(", ")}`);
       }
     }
@@ -386,4 +430,4 @@ function main() {
   if (hasError) process.exit(1);
 }
 
-main();
+await main();

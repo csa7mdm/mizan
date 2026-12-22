@@ -43,6 +43,9 @@ jobs:
       - name: Run headless daemon, Surface Protocol v1 & doctor unit tests
         run: node --test ops/daemon.test.mjs ops/surface-protocol.test.mjs ops/doctor.test.mjs
 
+      - name: Run agent log, work log and connector tests
+        run: node --test ops/agent-log.test.mjs ops/work-log.test.mjs ops/agent-discovery.test.mjs ops/connect-tools.test.mjs ops/persona-factory-selftest.mjs
+
       - name: Verify bare-metal daemon portability (dry-run install)
         run: node bin/mizan.mjs daemon install --os linux --port 4321 --dry-run --json
 

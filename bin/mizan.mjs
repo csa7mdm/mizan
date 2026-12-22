@@ -3,7 +3,8 @@
  * Mizan Zero-Dependency CLI Entrypoint (`bin/mizan.mjs`)
  * Usage:
  *   mizan start                Start the hardened Action Center (127.0.0.1:4321)
- *   mizan connect [args...]    Auto-connect hub-mcp across Claude Code, OpenCode, Codex, Cursor
+ *   mizan connect [args...]    List the agents on this machine and choose which to connect
+ *   mizan log [work|verify]    What every agent did, with edits to the log detectable
  *   mizan sync-feed [args...]  Sync Ed25519-signed community knowledge feed
  *   mizan distill [args...]    Run fail-closed Privacy Distiller (--preview/--sign/--verify/--scan-md)
  *   mizan doctor [--json]      Run environment/health checks (JSON with --json for CI)
@@ -48,7 +49,7 @@ function resolveBrainEnv(extra = {}) {
     const cwdOps = path.join(process.cwd(), "ops");
     if (fs.existsSync(path.join(claudeBrain, "ops"))) {
       env.BRAIN_ROOT = claudeBrain;
-    } else if (fs.existsSync(cwdOps)) {
+    } else if (!["log", "connect", "mcp"].includes(cmd) && fs.existsSync(cwdOps)) { // these three run from any project, which may have its own ops/
       env.BRAIN_ROOT = process.cwd();
     } else {
       const homeState = path.join(os.homedir(), ".mizan");
@@ -102,6 +103,8 @@ if (cmd === "start") {
     console.log(`[mizan] ai-os kernel plugin: ${kernelRes.status}${kernelRes.pid ? ` (pid ${kernelRes.pid})` : ""}`);
   }
   process.exit(runNode("action-center/server.mjs", [], extra));
+} else if (cmd === "log") {
+  process.exit(runNode("ops/agent-log.mjs", rest));
 } else if (cmd === "connect") {
   process.exit(runNode("hub-mcp/connect.mjs", rest));
 } else if (cmd === "mcp") {
@@ -123,6 +126,8 @@ if (cmd === "start") {
   process.exit(runNode("ops/emit-build-log.mjs", resolveRepoFlagArgs(rest)));
 } else if (cmd === "install-pack") {
   process.exit(runNode("ops/install-pack.mjs", resolvePositionalRepoArg(rest, 0)));
+} else if (cmd === "agents" && rest[0] === "discover") {
+  process.exit(runNode("ops/agent-discovery.mjs", rest.slice(1)));
 } else if (cmd === "agents") {
   const mapped = rest[0] === "recommend" ? resolvePositionalRepoArg(rest, 1) : rest;
   process.exit(runNode("ops/install-pack.mjs", mapped.length ? mapped : ["list"]));
@@ -279,6 +284,10 @@ if (cmd === "start") {
   ];
   const nodeTestFiles = [
     "ops/daemon.test.mjs",
+    "ops/agent-log.test.mjs",
+    "ops/work-log.test.mjs",
+    "ops/agent-discovery.test.mjs",
+    "ops/connect-tools.test.mjs",
     "ops/surface-protocol.test.mjs",
     "ops/doctor.test.mjs",
     "ops/session-hook-selftest.mjs",
@@ -322,7 +331,10 @@ if (cmd === "start") {
       "Commands:\n" +
       "  mizan start                Start hardened Action Center (127.0.0.1:4321)\n" +
       "  mizan mcp                  Run zero-dep stdio SQLite FTS5 Hub MCP server\n" +
-      "  mizan connect [--dry-run]  Auto-wire hub-mcp into Claude Code, OpenCode, Codex, Cursor\n" +
+      "  mizan connect              List the agents on this machine and choose which to connect\n" +
+      "  mizan connect --agents claude,codex,antigravity --hooks [--dry-run]  Same, without the questions\n" +
+      "  mizan log work [--project NAME]  What each agent did, problems first\n" +
+      "  mizan log verify           Check that no sealed log line was changed\n" +
       "  mizan init <repo> [--force] Scaffold ops/, _scratch/, _archive/ & .gitignore block\n" +
       "  mizan sync <repo>          Idempotently sync <!-- MIZAN:START/END --> in AGENTS.md & CLAUDE.md\n" +
       "  mizan verify [repo] [--fast|--full] Run repo ops/verify.mjs or standalone mizan-verify + mizan.event.v1\n" +
