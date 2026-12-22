@@ -156,6 +156,22 @@ test("installed from npm: the hook writes where the log is read, and npx never l
   assert.match(fs.readFileSync(path.join(data, "WORK-LOG.jsonl"), "utf8"), /from the agent/);
 });
 
+test("npm install, run inside a project with its own ops folder: data goes to the user's folder", (t) => {
+  const w = world(t), root = path.resolve(path.dirname(CONNECT), ".."), pkg = path.join(w.home, "node_modules", "mizan-os"), proj = path.join(w.home, "proj");
+  for (const d of ["bin", "hub-mcp", "ops", "ops/recipes"]) {
+    fs.mkdirSync(path.join(pkg, d), { recursive: true });
+    for (const f of fs.readdirSync(path.join(root, d)).filter((f) => f.endsWith(".mjs"))) fs.copyFileSync(path.join(root, d, f), path.join(pkg, d, f));
+  }
+  fs.mkdirSync(path.join(proj, "ops"), { recursive: true });
+  const env = { ...process.env, HOME: w.home, USERPROFILE: w.home, BRAIN_CONNECT_HOME: "" }; for (const k of ["MIZAN_LOG_DIR", "BRAIN_ROOT", "MIZAN_BRAIN_ROOT", "BRAIN_CONNECT_HOME"]) delete env[k];
+  const cli = path.join(pkg, "bin", "mizan.mjs"), run = (args, input) => spawnSync(process.execPath, [cli, ...args], { cwd: proj, env, input, encoding: "utf8" });
+  assert.equal(run(["connect", "--agents", "codex", "--hooks", "--no-cli"]).status, 0);
+  assert.match(fs.readFileSync(path.join(w.home, ".codex/config.toml"), "utf8"), /mizan\.mjs'?"?, ['"]mcp/);
+  run(["mcp"], JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "mizan_report", arguments: { task: "Tidy the footer" } } }) + "\n");
+  assert.match(fs.readFileSync(path.join(w.home, ".mizan/ops/WORK-LOG.jsonl"), "utf8"), /Tidy the footer/);
+  assert.match(run(["log", "work"]).stdout, /Tidy the footer/); assert.deepEqual(fs.readdirSync(path.join(proj, "ops")), []);
+});
+
 test("no options: a list and no change. Options but no hooks: the log stays off", (t) => {
   const w = world(t), r = spawnSync(process.execPath, [CONNECT], { env: w.env, encoding: "utf8", input: "" });
   assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /Tools on this machine/); assert.deepEqual(fs.readdirSync(w.home), ["log"]);

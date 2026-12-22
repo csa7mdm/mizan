@@ -30,7 +30,9 @@ const IS_NPX_CACHE =
   process.env.MIZAN_CONNECT_MODE === "npx" ||
   /[\\/]_npx[\\/]|[\\/]npm-cache[\\/]/i.test(INDEX_PATH);
 const MCP_CMD = IS_NPX_CACHE ? "npx" : "node";
-const MCP_ARGS = IS_NPX_CACHE ? ["-y", "mizan-os", "mcp"] : [INDEX_PATH];
+// An npm install goes through the CLI, which keeps the data outside the package folder that npm replaces.
+const MCP_ARGS = IS_NPX_CACHE ? ["-y", "mizan-os", "mcp"]
+  : /[\\/]node_modules[\\/]/.test(INDEX_PATH) ? [path.resolve(__dirname, "../bin/mizan.mjs"), "mcp"] : [INDEX_PATH];
 const HOME_DIR = process.env.BRAIN_CONNECT_HOME || os.homedir();
 const ALL_AGENTS = ["claude", "opencode", "codex", "cursor"]; // what a script gets when it names none
 const KNOWN_AGENTS = [...ALL_AGENTS, "antigravity"];

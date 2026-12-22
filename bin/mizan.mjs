@@ -49,7 +49,7 @@ function resolveBrainEnv(extra = {}) {
     const cwdOps = path.join(process.cwd(), "ops");
     if (fs.existsSync(path.join(claudeBrain, "ops"))) {
       env.BRAIN_ROOT = claudeBrain;
-    } else if (fs.existsSync(cwdOps)) {
+    } else if (!["log", "connect", "mcp"].includes(cmd) && fs.existsSync(cwdOps)) { // these three run from any project, which may have its own ops/
       env.BRAIN_ROOT = process.cwd();
     } else {
       const homeState = path.join(os.homedir(), ".mizan");
