@@ -14,7 +14,7 @@ Mizan unifies **Claude Code**, **Codex CLI**, **Cursor**, **OpenCode**, and **An
 - **5-Agent Fleet & Pure-Rust `mizan-dag`:** Quota-aware routing across 5 agents paired with a zero-crate, `forbid(unsafe_code)` Rust DAG conflict-merging scheduler.
 - **6-Pillar QA Squad (`mizan qa`):** Ephemeral Browser E2E, RTL/mobile layout check, WCAG 2.2 AA audit, stress benchmarking, OWASP API fuzzing, and subsystem truth verification.
 - **Offline QR/TOTP Security:** Zero-dep ISO 18004 SVG QR 60-second one-time pairing codes plus offline RFC 6238 TOTP 2FA and Host/Origin CSRF guards.
-- **Hub-MCP SQLite FTS5:** 4-tool `stdio` MCP server (`node:sqlite` FTS5) indexing rules, lessons, and playbooks at zero upfront prefix tokens.
+- **Hub-MCP SQLite FTS5:** 8-tool `stdio` MCP server (`node:sqlite` FTS5) indexing rules, lessons, and playbooks at zero upfront prefix tokens.
 
 ## Verified Metrics (Measured on Mizan OS v1.4.0)
 | Capability | Verified Benchmark |
