@@ -32,7 +32,7 @@ export function applyManaged(existing, body) {
     if (startIdx !== -1 && endIdx > startIdx) {
       next = `${existing.slice(0, startIdx)}${block}${existing.slice(endIdx + END.length)}`;
     } else {
-      next = `${existing.replace(/\s*$/, "")}\n\n${block}\n`;
+      next = `${existing.trimEnd()}\n\n${block}\n`;
     }
   }
   return next.endsWith("\n") ? next : `${next}\n`;

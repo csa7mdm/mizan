@@ -167,6 +167,7 @@ export function getSwitchboardState({ homeDir = os.homedir(), brainRoot = BRAIN_
 export function toggleMcp({ agent, mcp, enabled, homeDir = os.homedir(), brainRoot = BRAIN_ROOT }) {
   const safeAgent = String(agent || "").trim();
   const safeMcp = String(mcp || "").trim();
+  if (["__proto__", "constructor", "prototype"].some((k) => k === safeMcp || k === safeAgent)) throw new Error("Invalid agent or MCP name");
   if (!safeAgent || !safeMcp || !MCP_NAME.test(safeMcp)) {
     throw new Error("Invalid agent or MCP name");
   }

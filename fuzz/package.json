@@ -1,0 +1,8 @@
+{
+  "name": "mizan-fuzz",
+  "private": true,
+  "type": "module",
+  "description": "Property tests for the code that reads agent input. Kept apart so Mizan itself has no dependencies.",
+  "scripts": { "test": "node --test log.fuzz.js" },
+  "devDependencies": { "fast-check": "5.0.1" }
+}

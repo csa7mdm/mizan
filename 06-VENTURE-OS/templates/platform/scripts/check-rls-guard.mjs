@@ -23,7 +23,7 @@ for (const rel of SQL_DIRS) {
       if (tbl.startsWith("public.") || !tbl.includes(".")) {
         violations.push(`${rel}/${f}: table '${tbl}' must not be created in public schema`);
       }
-      const esc = tbl.replace(/\./g, "\\.");
+      const esc = tbl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const rlsRe = new RegExp(`ALTER\\s+TABLE\\s+(?:ONLY\\s+)?["\`]?${esc}["\`]?\\s+ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY`, "i");
       if (!rlsRe.test(sql)) {
         violations.push(`${rel}/${f}: table '${tbl}' is missing ENABLE ROW LEVEL SECURITY`);
