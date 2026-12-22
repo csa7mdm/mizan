@@ -21,6 +21,7 @@ One local work log for Claude Code, Codex and Antigravity. See the [release note
 - Very long requests no longer slow the log hook, and odd model reports no longer stop it
 - Patterns and names flagged by CodeQL in the settings, feed and backup tools
 - Quota meter scans no longer block the dashboard
+- Mizan no longer overwrites a settings file it cannot read when you switch an MCP server or install a pack
 
 ## 1.6.0 (2026-12-14)
 

@@ -32,6 +32,17 @@ export function expandHome(p) {
   return trimmed;
 }
 
+/** Read a JSON file that is about to be rewritten. Missing or empty gives {}; anything else that is not an object throws, so it is never overwritten. */
+export function readJsonForUpdate(file) {
+  let raw = "";
+  try { raw = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "").trim(); } catch (e) { if (e.code !== "ENOENT") throw e; }
+  if (!raw) return {};
+  let data, reason = "it is not a JSON object";
+  try { data = JSON.parse(raw); } catch (e) { reason = e.message; }
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error(`Mizan cannot read ${file}, so nothing was changed. Fix the file and try again (${reason}).`);
+  return data;
+}
+
 export function readRegistry(brainRoot = defaultBrainRoot()) {
   const regPath = path.join(brainRoot, "ops", "plugins.json");
   try {
