@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const ops = path.dirname(fileURLToPath(import.meta.url)), tool = process.argv[2];
 const dir = process.argv[3] || process.env.MIZAN_LOG_DIR || (process.env.BRAIN_ROOT ? path.join(process.env.BRAIN_ROOT, "ops") : ops);
 try {
-  if (!/^(codex|antigravity)$/.test(tool)) throw 0;
+  if (!/^(claude|codex|antigravity)$/.test(tool)) throw 0;
   const recipe = await import(`./recipes/${tool}.mjs`);
   let text = ""; for await (const c of process.stdin) text += c;
   const raw = JSON.parse(text.replace(/^\uFEFF/, "")), payload = recipe.normalize(raw);

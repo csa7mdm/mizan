@@ -130,6 +130,20 @@ test("a trial home never touches the real records", (t) => {
   assert.deepEqual(json(path.join(real, "ops/.connections.json")), { codex: { since: "x" } });
 });
 
+test("Claude Code: recorded once, whether through our hook or the full setup's own", (t) => {
+  const w = world(t), f = path.join(w.home, ".claude/settings.json"), mine = { model: "opus", hooks: { Stop: [{ hooks: [{ type: "command", command: "other" }] }] } }; put(f, mine);
+  assert.equal(w.connect("--agents", "claude", "--hooks")[0].hooks.status, "added"); assert.deepEqual(json(f).hooks.Stop[0], mine.hooks.Stop[0]);
+  const ev = (hook_event_name, x = {}) => w.hook("claude", { session_id: "abcdef12-3456", cwd: "C:/p/Shop", hook_event_name, ...x });
+  const out = [ev("UserPromptSubmit", { prompt: "fix login" }), ev("PostToolUse", { tool_name: "Edit", tool_input: { file_path: "C:/p/Shop/a.ts" }, tool_response: {} }),
+    ev("PostToolUse", { tool_name: "Bash", tool_input: { command: "npm test" }, tool_response: { stdout: "ok" } }), ev("Stop")];
+  assert.ok(out.every((r) => r.status === 0 && r.stdout === ""));
+  assert.deepEqual(w.rows().map((r) => [r.agent, r.session, r.check?.result || r.action]), [["task"], ["edit"], ["passed"], ["turn_end"]].map(([a]) => ["claude-code", "CC-abcdef12-345", a]));
+  assert.match(w.connect("--agents", "claude", "--status")[0].hooks.status, /^working/);
+  w.connect("--agents", "claude", "--remove"); assert.deepEqual(json(f), mine);
+  const full = { hooks: { Stop: [{ hooks: [{ type: "command", command: "node C:/x/session-hook.mjs" }] }] } }; put(f, full);
+  assert.equal(w.connect("--agents", "claude", "--hooks")[0].hooks.status, "unchanged"); assert.deepEqual(json(f), full);
+});
+
 test("installed from npm: the hook writes where the log is read, and npx never leaves a hook behind", (t) => {
   const w = world(t), data = path.join(w.home, ".mizan", "ops"), env = { ...w.env, MIZAN_LOG_DIR: data }; fs.mkdirSync(data, { recursive: true });
   const run = (extra) => spawnSync(process.execPath, [CONNECT, "--no-cli", "--json", "--agents", "codex", "--hooks"], { env: { ...env, ...extra } }).status;

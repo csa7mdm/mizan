@@ -13,7 +13,7 @@
  * `--status`, `--remove`, `--agents claude,opencode,codex,cursor,antigravity`, and `--no-cli`.
  *
  * With no options it shows the tools on this machine and lets you choose. `--hooks` also records each chosen
- * tool's work in the Mizan log (Codex and Antigravity). The dashboard and scripts pass options and skip the list.
+ * tool's work in the Mizan log (Claude Code, Codex and Antigravity). The dashboard and scripts pass options and skip the list.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -368,11 +368,11 @@ async function choose() {
   console.log("Tools on this machine:\n");
   tools.forEach(([id, name], i) => {
     const s = connect(id, { status: true });
-    const work = id === "claude" ? "through Claude Code's own hook" : RECIPES[id] ? s.hooks.status : "not supported yet";
+    const work = RECIPES[id] ? s.hooks.status : "not supported yet";
     console.log(`  ${i + 1}. ${name.padEnd(12)} Mizan tools: ${(s.connected ? "connected" : "not connected").padEnd(14)} work log: ${work}`);
   });
   if (here(seen.muse)) console.log("  -  Muse app     no local way to connect yet");
-  if (!process.stdin.isTTY) return console.log("\nTo connect: mizan connect --agents codex,antigravity --hooks   (add --dry-run to preview)");
+  if (!process.stdin.isTTY) return console.log("\nTo connect: mizan connect --agents claude,codex,antigravity --hooks   (add --dry-run to preview)");
   const ask = createInterface({ input: process.stdin, output: process.stdout });
   try {
     const picked = [...new Set((await ask.question("\nNumbers to connect, e.g. 2,3 (Enter to cancel): ")).match(/\d+/g) || [])].map((n) => tools[n - 1]?.[0]).filter(Boolean);

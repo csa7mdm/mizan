@@ -4,11 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as antigravity from "./recipes/antigravity.mjs";
+import * as claude from "./recipes/claude.mjs";
 import * as codex from "./recipes/codex.mjs";
 import { workRow } from "./work-log.mjs";
 
 const OPS = path.dirname(fileURLToPath(import.meta.url));
-export const RECIPES = { codex, antigravity };
+export const RECIPES = { claude, codex, antigravity };
 // npx runs from a cache that npm may clear, so a hook must not point there; the tool's own log still works.
 const NPX = process.env.MIZAN_CONNECT_MODE === "npx" || /[\\/]_npx[\\/]|[\\/]npm-cache[\\/]/i.test(OPS);
 const slash = (p) => path.resolve(p).replace(/\\/g, "/");
@@ -37,6 +38,7 @@ export function setHooks(tool, on, { dryRun = false } = {}) {
   const r = RECIPES[tool], file = r.hookFile(HOME()), text = read(file), cfg = JSON.parse(text.trim() || "{}"), before = JSON.stringify(cfg);
   // The agent starts the hook without our environment, so a data folder outside this one is part of the command.
   const command = `node "${slash(path.join(OPS, "work-hook.mjs"))}" ${tool}${slash(DIR()) === slash(OPS) ? "" : ` "${slash(DIR())}"`}`;
+  if (on && r.alreadyRecording?.(cfg)) return { file, changed: false };
   // Same lines already there: leave the file alone, so Codex keeps its trust.
   if (!on || !before.includes(JSON.stringify(command))) { r.dropHooks(cfg, mine); if (on && !NPX) r.addHooks(cfg, command); }
   const changed = JSON.stringify(cfg) !== before;
@@ -88,10 +90,12 @@ async function importNow({ now = Date.now(), settle = 60e3 }) {
 
 /** "working" is only ever said after a real event has arrived. */
 export function hookState(tool) {
-  const conn = connections()[tool]; if (!conn) return "not connected";
+  const r = RECIPES[tool], own = r.alreadyRecording?.(parse(read(r.hookFile(HOME()))) || {});
+  const conn = connections()[tool] || (own && { since: "" }); if (!conn) return "not connected";
   const rows = workRows().filter((x) => x.agent?.split("/")[0] === RECIPES[tool].agent && x.ts >= conn.since);
   const hook = rows.filter((x) => x.via === "hook").at(-1)?.ts, log = rows.filter((x) => x.via === "log").at(-1)?.ts;
   if (hook && !(log > hook)) return `working, last event ${hook.slice(0, 16)}`;
   if (log) return `hook silent, reading its log instead (last ${log.slice(0, 16)})`;
+  if (NPX && r.hasLog === false) return "needs npm i -g mizan-os (npx has no live hook)";
   return NPX ? "reads its log (npx has no live hook; use npm i -g mizan-os)" : "installed, no event yet";
 }

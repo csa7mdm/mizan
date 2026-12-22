@@ -332,7 +332,7 @@ if (cmd === "start") {
       "  mizan start                Start hardened Action Center (127.0.0.1:4321)\n" +
       "  mizan mcp                  Run zero-dep stdio SQLite FTS5 Hub MCP server\n" +
       "  mizan connect              List the agents on this machine and choose which to connect\n" +
-      "  mizan connect --agents codex,antigravity --hooks [--dry-run]  Same, without the questions\n" +
+      "  mizan connect --agents claude,codex,antigravity --hooks [--dry-run]  Same, without the questions\n" +
       "  mizan log work [--project NAME]  What each agent did, problems first\n" +
       "  mizan log verify           Check that no sealed log line was changed\n" +
       "  mizan init <repo> [--force] Scaffold ops/, _scratch/, _archive/ & .gitignore block\n" +
