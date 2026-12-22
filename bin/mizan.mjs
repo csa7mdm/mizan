@@ -288,6 +288,7 @@ if (cmd === "start") {
     "ops/work-log.test.mjs",
     "ops/agent-discovery.test.mjs",
     "ops/connect-tools.test.mjs",
+    "ops/settings-write.test.mjs",
     "ops/surface-protocol.test.mjs",
     "ops/doctor.test.mjs",
     "ops/session-hook-selftest.mjs",

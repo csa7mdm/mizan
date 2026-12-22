@@ -18,7 +18,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveComponent } from "./paths.mjs";
+import { readJsonForUpdate, resolveComponent } from "./paths.mjs";
 import { detectDomains } from "./prepare-workspace.mjs";
 
 function sha256File(p) {
@@ -123,6 +123,9 @@ export function installPack({
     throw new Error(`Pack '${packId}' not found in agents pool or 06-VENTURE-OS/packs`);
   }
 
+  const settingsPath = path.join(absRepo, ".claude", "settings.json");
+  const settings = readJsonForUpdate(settingsPath); // before any copy, so a refusal leaves the project as it was
+
   fs.mkdirSync(absRepo, { recursive: true });
   const installed = [];
 
@@ -158,9 +161,7 @@ export function installPack({
 
   // 4. Copy hooks into portable <repo>/.claude/hooks/ and wire relative paths in committed <repo>/.claude/settings.json
   const hooksDst = path.join(absRepo, ".claude", "hooks");
-  const settingsPath = path.join(absRepo, ".claude", "settings.json");
   fs.mkdirSync(hooksDst, { recursive: true });
-  const settings = readJsonSafe(settingsPath, {});
   const lockSrc = path.join(packDir, "hooks", "verify-lock-hook.mjs");
   const ralphSrc = path.join(packDir, "hooks", "ralph-stop-hook.mjs");
   const pinnedFiles = [];

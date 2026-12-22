@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { readJsonForUpdate } from "./paths.mjs";
 import { readOpenCodeMcp, runInspection } from "./system-optimizer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -178,12 +179,12 @@ export function toggleMcp({ agent, mcp, enabled, homeDir = os.homedir(), brainRo
   if (!target) throw new Error(`Unsupported agent for MCP toggle: ${safeAgent}`);
 
   const vp = vaultPath(brainRoot);
-  const vault = readJsonSafe(vp, { disabled: {} });
+  const vault = readJsonForUpdate(vp);
   vault.disabled ||= {};
   vault.disabled[safeAgent] ||= {};
 
   if (target.format === "json") {
-    const cfg = readJsonSafe(target.path, {});
+    const cfg = readJsonForUpdate(target.path);
     cfg[target.key] ||= {};
     if (enabled) {
       if (cfg[target.key][safeMcp]) return { ok: true, changed: false, agent: safeAgent, mcp: safeMcp, enabled: true };
