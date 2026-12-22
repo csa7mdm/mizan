@@ -17,4 +17,5 @@ One local work log for Claude Code, Codex and Antigravity. See the [release note
 
 ### Fixed
 - npm installs keep their data in the user's folder instead of the package folder
+- `mizan agents discover` finds commands installed through a link (npm and Homebrew on macOS and Linux)
 - Quota meter scans no longer block the dashboard

@@ -85,8 +85,8 @@ shop
 | Agent | Your request | Files | Checks and results | Approvals |
 | :--- | :---: | :---: | :---: | :---: |
 | Claude Code | yes | yes | yes | yes |
-| Codex | yes | partly | yes | yes, not yet seen live |
-| Antigravity | yes | yes | yes, by hook not yet seen live | no such event |
+| Codex | yes | partly | yes | yes |
+| Antigravity | yes | yes | yes | no such event |
 
 - **Seen, read or claimed.** Every line says whether Mizan saw it happen, read it in the agent's own log, or was told by the model. If it says the tests passed and no test run was seen, the log says so.
 - **Edits are detectable.** `mizan log verify` checks a hash chain over every sealed line.
@@ -139,6 +139,8 @@ Details: [docs/AGENT-LOG.md](docs/AGENT-LOG.md).
 | Agent log, connector and work log | 4 test files pass on Windows and Linux | `node --test ops/agent-log.test.mjs ops/work-log.test.mjs ops/agent-discovery.test.mjs ops/connect-tools.test.mjs` |
 | Live Codex runs recorded from its log | 9 of 9 events in 3 runs | [release notes](docs/releases/v1.7.0.md) |
 | Live Antigravity file edits recorded by the hook | 3 of 3 runs | [release notes](docs/releases/v1.7.0.md) |
+| Live Codex approval requests recorded by the hook | 6 of 6, four accepted and two refused | [release notes](docs/releases/v1.7.0.md) |
+| Live Antigravity commands recorded by the hook | 3 of 3, one passed and two failed | [release notes](docs/releases/v1.7.0.md) |
 | Fixed prompt tokens per agent | 50,644 before, 278 to 2,986 after | One maintainer's setup, estimated; yours will differ |
 | Cost per verified pass, by model | 10 public tasks | [open-bench](open-bench/README.md) |
 
@@ -185,7 +187,6 @@ flowchart LR
 
 - Someone who controls your machine can rebuild the log's chain. A copy on a second machine is what exposes that.
 - The Codex app often edits files through shell commands, so its file list can be incomplete.
-- Codex approvals and Antigravity command results are tested with recorded and documented event shapes, not yet confirmed in a live session.
 - Cursor and OpenCode get the MCP tools, but their work is not logged yet.
 - macOS is tested only in CI.
 
