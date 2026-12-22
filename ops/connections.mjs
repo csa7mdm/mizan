@@ -74,7 +74,7 @@ async function importNow({ now = Date.now(), settle = 60e3 }) {
       if (row) by.set(row.session, [...(by.get(row.session) || []), row]);
     }
     for (const [session, rows] of by) {
-      const have = known.filter((k) => k.session === session), refs = new Set(have.map((k) => k.ref));
+      const have = known.filter((k) => k.session === session), refs = new Set((tool === "codex" ? known : have).map((k) => k.ref)); // Codex refs are unique everywhere, also on lines written with the older, shorter session id
       const isTool = (x) => x.action === "edit" || x.action === "check";
       // If the hook's ids are not the log's ids, matching is impossible: trust the hook's lines rather than count work twice.
       const strangers = have.some((k) => k.via === "hook" && isTool(k)) && !rows.some((x) => isTool(x) && refs.has(x.ref));

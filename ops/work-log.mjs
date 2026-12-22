@@ -72,12 +72,15 @@ export function reportRow(a, { agent, session, now = new Date().toISOString(), o
     ...(a.approval && { approval: redact(a.approval, 120) }) };
 }
 
+// Codex ids start with the time, so sessions opened together share their first 12 characters; their end is random.
+const shortId = (id) => { const s = String(id || "").replace(/[^\w-]/g, ""); return /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-/i.test(s) ? s.slice(-12) : s.slice(0, 12); };
+
 /** The line for one hook event, or null when there is nothing worth keeping. `wasAsked(key)` finds an open approval. */
 export function workRow(p, { project = "", now = new Date().toISOString(), owner = process.env.MIZAN_OWNER || os.userInfo().username, agent = process.env.MIZAN_AGENT || "claude-code", prefix = "CC", wasAsked = () => false } = {}) {
-  const id = String(p.session_id || "").replace(/[^\w-]/g, "").slice(0, 12);
+  const id = shortId(p.session_id);
   if (!id) return null;
   const ev = p.hook_event_name, input = p.tool_input || {}, res = p.tool_response || {};
-  const base = { ts: now, agent: p.agent_id ? `${agent}/${p.agent_type || "subagent"}` : agent, owner, session: `${prefix}-${id}`, task: String(p.prompt_id || "").slice(0, 12), project, via: p.via || "hook", ref: p.ref ?? p.tool_use_id };
+  const base = { ts: now, agent: p.agent_id ? `${agent}/${p.agent_type || "subagent"}` : agent, owner, session: `${prefix}-${id}`, task: shortId(p.prompt_id), project, via: p.via || "hook", ref: p.ref ?? p.tool_use_id };
   const files = p.files || [input.file_path || input.notebook_path].filter(Boolean), file = files[0];
   if (ev === "UserPromptSubmit") {
     if (p.source === "system" || p.source === "poll_event" || /^\s*(<|\[SYSTEM)/.test(p.prompt || "")) return null;

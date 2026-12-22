@@ -97,6 +97,15 @@ test("hook stops halfway: the rest comes from the log, with nothing counted twic
   assert.equal(w.rows().filter((r) => r.agent === "codex" && r.action === "check").length, 1, "ids that cannot be matched are not counted twice");
 });
 
+test("Codex sessions opened in the same moment stay apart, and lines with the older short id are not repeated", (t) => {
+  const w = world(t), ids = ["01a29ed6-ce95-75d3-a508-e80dda3b3935", "01a29ed6-ce96-7040-8f0c-c12d164f5565"]; // two real ids, 1 ms apart
+  for (const session_id of ids) w.hook("codex", cx("UserPromptSubmit", { session_id, turn_id: session_id, prompt: "go" }));
+  assert.equal(new Set(w.rows().map((r) => r.session)).size, 2); assert.equal(new Set(w.rows().map((r) => r.task)).size, 2);
+  w.since("2026-12-22T13:00:00Z"); put(path.join(w.logs, "WORK-LOG.jsonl"), JSON.stringify({ ts: "2026-12-22T14:00:03Z", agent: "codex", session: "CX-01a2982b-29b", via: "hook", ref: "c1", action: "check", check: { command: "npm test", result: "passed" } }) + "\n");
+  cxLog(w.home, [cmd("c1", "npm test", 0)]); w.read();
+  assert.equal(w.rows().filter((r) => r.action === "check").length, 1);
+});
+
 test("nothing from before the tool was connected is read", (t) => {
   const w = world(t); w.since("2026-12-22T14:00:04Z"); agLog(w.home, agRows); w.read();
   assert.ok(w.rows().every((r) => r.ts >= "2026-12-22T14:00:04")); assert.ok(!w.rows().some((r) => r.action === "task"));
