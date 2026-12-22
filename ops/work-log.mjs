@@ -15,7 +15,11 @@ const SHELL = /^(Bash|PowerShell)$/;
 const RUNNER = /^(?:(?:npx|bunx|pnpm exec|uv run|poetry run|python3? -m)\s+(?:-\S+\s+)*)?(?:node\s+(?:-\S+\s+)*--test\b|node\s+\S*(?:selftest|\.test|\.spec)\S*|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|lint|typecheck|type-check|check|verify)\b|dotnet\s+(?:test|build)\b|cargo\s+(?:test|build|check|clippy)\b|go\s+(?:test|vet|build)\b|(?:pytest|vitest|jest|mocha|tsc|eslint|ruff|mypy|unittest|playwright\s+test)\b)/;
 
 export function redact(s, max = 160) {
-  return String(s ?? "").replace(/\s+/g, " ").trim()
+  let text = (s && typeof s === "object" ? JSON.stringify(s) ?? "" : String(s ?? "")).replace(/\s+/g, " ").trim();
+  // Only the start is kept, so only the start is searched: these patterns are slow on very long words. Cut between words, never inside a key.
+  const limit = Math.max(max, 4000);
+  if (text.length > limit) { const space = text.lastIndexOf(" ", limit); text = text.slice(0, space > 0 ? space : limit); }
+  return text
     .replace(/\b(authorization|bearer|basic)[:\s]+\S+(\s+\S{12,})?/gi, "$1 [hidden]")
     .replace(/([\w-]*(?:password|passwd|secret|token|api[_-]?key|pwd)[\w-]*["']?\s*[=: ]\s*)("[^"]*"|'[^']*'|\S+)/gi, "$1[hidden]")
     .replace(/:\/\/[^\s/@]+@/g, "://[hidden]@")

@@ -52,3 +52,7 @@ jobs:
       - name: Verify bootstrap.sh syntax (macOS/Linux)
         if: runner.os != 'Windows'
         run: bash -n bootstrap.sh
+
+      - name: Run property tests on agent input
+        if: runner.os == 'Linux'
+        run: npm ci --ignore-scripts --prefix fuzz && npm test --prefix fuzz

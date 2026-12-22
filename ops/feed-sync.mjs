@@ -41,7 +41,7 @@ export function syncCommunityFeed({ source, brainRoot = DEFAULT_BRAIN_ROOT, trus
   try {
     if (isGitUrl) {
       tmpClone = fs.mkdtempSync(path.join(os.tmpdir(), "mizan-feed-"));
-      execFileSync("git", ["clone", "--depth", "1", source, tmpClone], {
+      execFileSync("git", ["clone", "--depth", "1", "--", source, tmpClone], {
         encoding: "utf8",
         windowsHide: true,
         timeout: 30000,

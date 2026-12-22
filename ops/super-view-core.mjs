@@ -36,7 +36,8 @@ export function detectLanIpv4(networkInterfaces = os.networkInterfaces()) {
 }
 
 export function resolveQrBaseOrigin({ boundPort = 4321, tailscaleIp = null, lanIp = null, tunnelUrl = "", prefer = "auto" } = {}) {
-  const cleanTunnel = String(tunnelUrl || "").trim().replace(/\/+$/, "");
+  let cleanTunnel = String(tunnelUrl || "").trim();
+  while (cleanTunnel.endsWith("/")) cleanTunnel = cleanTunnel.slice(0, -1);
   const validTunnel = /^https:\/\/[a-z0-9.-]+$/i.test(cleanTunnel) ? cleanTunnel : "";
 
   if (prefer === "tunnel" && validTunnel) {

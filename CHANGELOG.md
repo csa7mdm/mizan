@@ -1,6 +1,6 @@
 # Changelog
 
-Mizan follows [semantic versioning](https://semver.org). Versions before 1.7.0 are described in the [GitHub releases](https://github.com/csa7mdm/mizan/releases).
+Mizan follows [semantic versioning](https://semver.org). Versions before 1.6.0 are described in the [GitHub releases](https://github.com/csa7mdm/mizan/releases).
 
 ## 1.7.0 (not released yet)
 
@@ -18,4 +18,17 @@ One local work log for Claude Code, Codex and Antigravity. See the [release note
 ### Fixed
 - npm installs keep their data in the user's folder instead of the package folder
 - `mizan agents discover` finds commands installed through a link (npm and Homebrew on macOS and Linux)
+- Very long requests no longer slow the log hook, and odd model reports no longer stop it
+- Patterns and names flagged by CodeQL in the settings, feed and backup tools
 - Quota meter scans no longer block the dashboard
+
+## 1.6.0 (2026-12-14)
+
+### Added
+- `mizan` disk guard: warns about low disk space and heavy write activity by agents
+- Open-Bench-2027 and `mizan bench`
+- Phone companion page at `/companion`
+- Templates for CasaOS, Umbrel and Homebrew
+
+### Fixed
+- `brain_search_components` reads only catalogs inside the Mizan folder by default

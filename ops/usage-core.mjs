@@ -31,7 +31,7 @@ export function isStructuredLimitEvent(ev, agentId = "claude-code") {
     }
     if (ev.isApiErrorMessage === true) {
       const text = JSON.stringify(ev.message?.content || ev.error || "");
-      if (/rate_limit_error|hit your.*limit|exceeded.*quota/i.test(text)) return true;
+      if (/rate_limit_error|hit your.{0,200}limit|exceeded.{0,200}quota/i.test(text)) return true;
     }
     if (ev.type === "system" && ev.subtype === "api_error") {
       const err = JSON.stringify(ev.error || "");

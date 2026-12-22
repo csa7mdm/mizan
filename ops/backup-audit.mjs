@@ -34,7 +34,7 @@ function expandEnvVars(str) {
 export function expandDepPath(rawPath, reg) {
   const ws = expandHome(process.env.MIZAN_WORKSPACE || reg?.workspace?.path || "") || path.join(os.homedir(), "workspace");
   let p = String(rawPath || "");
-  p = p.replace(/\{repo:([^}]+)\}/g, (_, name) => {
+  p = p.replace(/\{repo:([^{}]+)\}/g, (_, name) => {
     const fromReg = reg?.[name]?.path;
     return fromReg ? String(fromReg) : path.join(ws, name);
   });
