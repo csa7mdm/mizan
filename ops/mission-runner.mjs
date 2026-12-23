@@ -90,6 +90,18 @@ export function splitIntents(goal) {
   return [text];
 }
 
+// Arabic requests. JS \b does not work on Arabic letters, so words get their own edges, on text with one spelling per letter.
+// ponytail: word lists, not understanding. New phrasings get missed; ask a small model when no word matches if that starts to hurt.
+const plainAr = (s) => String(s ?? "").normalize("NFKC").replace(/[\u064B-\u0652\u0670\u0640]/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/پ/g, "ب");
+const ar = (words) => new RegExp(`(?<!\\p{L})[وف]?(?:${words})(?!\\p{L})`, "iu");
+const AR_CAPABILITY = [
+  ["security-audit", ar("(?:ال)?(?:ثغر\\p{L}*|امان|امني\\p{L}*|صلاحي\\p{L}*|اختراق|تسريب\\p{L}*)|مفاتيح (?:ال)?سريه|(?:ال)?مفاتيح السريه|مفتاح سري|كلم(?:ه|ات) (?:ال)?سر|ل?بيانات (?:مستخدم|عميل) (?:تاني|غيره)")],
+  ["browser-media", ar("(?:ال)?متصفح|كروم|سكرين ?شوت|لقطه (?:ال)?شاشه|مقاس (?:ال)?موبايل|صور (?:ال)?(?:صفحه|شاشه|موقع)|(?:اعمل|ولد|صمم|جهز)\\p{L}* (?:ال)?(?:صوره|صور|غلاف|فيديو|تعليق صوتي|بوستر)")],
+  ["boilerplate-docs", ar("(?:ال)?توثيق|وثق\\p{L}*|ملف (?:ال)?شرح|دليل (?:ال)?(?:استخدام|مستخدم|تركيب|مطور\\p{L}*)|ريدمي|ملاحظات (?:ال)?اصدار|(?:ملف|سجل) (?:ال)?تغييرات|بيانات (?:ال)?تجريبيه")],
+  ["verify-diff", ar("راجع\\p{L}*|(?:ال)?مراجعه|اتاكد|تاكد|تحقق|افحص\\p{L}*|(?:ال)?اختبار(?:ات)?|اختبر\\p{L}*|بص علي")],
+  ["surgical-edit", ar("(?:ال)?(?:املائي|مطبعي)\\p{L}*|سطر واحد|(?<!من )غير (?:ال)?(?:اسم|لون|عنوان|نص|قيمه|حجم)|سمي\\p{L}*|(?:زود|قلل|ارفع) (?:ال)?(?:مهله|حد)")],
+];
+
 export function inferCapability(goal) {
   const g = String(goal ?? "");
   if (/security|secret|vuln/i.test(g)) return "security-audit";
@@ -97,13 +109,36 @@ export function inferCapability(goal) {
   if (/\bdocs?\b|readme|changelog/i.test(g)) return "boilerplate-docs";
   if (/review|verify|\btests?\b/i.test(g)) return "verify-diff";
   if (/typo|rename|one-line/i.test(g)) return "surgical-edit";
-  return "deep-refactor";
+  const a = plainAr(g);
+  return AR_CAPABILITY.find(([, re]) => re.test(a))?.[0] ?? "deep-refactor";
 }
 
 const EXTERNAL_RE = /\b(publish|post to|tweet|push|deploy|delete|drop table|rm -rf|pay|purchase|send (?:email|message)|merge to main)\b/i;
+// Verb endings: him/her/them, then to-him/to-us. "to me" is left out: "send me a summary" stays inside.
+const END = "(?:و?(?:ه|ها|هم|هالهم|هاله|هالها)|ل(?:ه|ها|هم|نا)|وا?)?";
+// ا = do it, ت/ن = you/we do it. "من غير ما تنشر" and "بلاش ترفع" are not requests, but "لا، انشر" is one.
+const act = (root) => `(?:(?<!(?:من غير ما|بدون ما|قبل ما|بلاش|اوعي|لا) )[هح]?[تن]|ا)${root}${END}`;
+const NOT_UPLOAD = "(?! (?:ال)?(?:مهله|حد|سعر|اسعار|دقه|جوده|كفاءه|نسبه|مستوي|اداء|سرعه|عدد|درجه|قيمه))";
+const DATA = "(?:ال)?(?:جدول|جداول|قاعده|بيانات|سيرفر|فرع|حساب|ريبو)";
+const NAMED = "(?:ال)?(?:نشر|رفع|مسح|حذف|ارسال|دفع|دمج)"; // the action as a noun: only an order at the start or after "do"
+const EXTERNAL_AR_RE = ar([
+  `(?:${act("نشر")}|${act("بع[تث]")}|${act("رسل")}|${act("مسح")}|${act("حذف")}|${act("دفع")}|${act("شتر")}ي?|غرد)`,
+  `${act("رفع")}${NOT_UPLOAD}`,
+  `${act("دمج")}(?<=[هم])|${act("دمج")} (?:ال)?(?:فرع|رئيسي|تعديل|تعديلات|طلب|main|master|pr)`,
+  `(?:نزل|علق علي|رد علي) (?:ال)?(?:بوست|منشور|اعلان|مقال|كومنت|كومنتات|تعليق|تعليقات|عميل|عملاء|ايميل)`,
+  `(?:شيل|فضي|دمر) ${DATA}`,
+  `نزل\\p{L}* .*(?:برودكشن|production|(?:ال)?لايف)`,
+  `(?:حول|ابدا تحويل) (?:ال)?(?:مبلغ|فلوس|رصيد)`,
+  `(?:اشترك في|جدد (?:ال)?اشتراك|الغي (?:ال)?(?:اشتراك|حساب)|اقفل (?:ال)?حساب)`,
+  `طبق (?:ال)?(?:ترحيل|تعديل|تعديلات|migration).*(?:ال)?(?:حيه|حي|برودكشن|production)`,
+  `(?<!(?:من غير ما|بدون ما|قبل ما|بلاش|اوعي|لا) )(?:اعمل|نعمل|تعمل|نفذ|دوس|اضغط)\\p{L}* (?:${NAMED}|(?:ال)?(?:ديبلوي|بوش|بش|ريستارت|ميرج|بابليش)|deploy|push|merge|publish)`,
+  `(?<=^\\s*[وف]?)${NAMED}${NOT_UPLOAD}`,
+].join("|"));
 export function reviewGate(goal) {
   const m = EXTERNAL_RE.exec(String(goal ?? ""));
-  return m ? { ok: false, reason: "external_action", detail: m[1].toLowerCase() } : { ok: true };
+  if (m) return { ok: false, reason: "external_action", detail: m[1].toLowerCase() };
+  const a = EXTERNAL_AR_RE.exec(plainAr(goal));
+  return a ? { ok: false, reason: "external_action", detail: a[0].trim() } : { ok: true };
 }
 
 // ---- event log -------------------------------------------------------------
@@ -240,6 +275,7 @@ export function agentForCli(cli) {
   return Object.keys(CLI_FOR_AGENT).find((a) => CLI_FOR_AGENT[a] === cli) || null;
 }
 export const READ_ONLY_GOAL_RE = /\b(read[- ]only|review[- ]only|audit[- ]only|(?:no|without) (?:edits|changes|writes))\b/i;
+const READ_ONLY_AR_RE = ar("للقراءه فقط|مراجعه (?:بس|فقط)|(?:من غير|بدون) (?:اي )?(?:تعديل|تغيير)(?:ات)?|(?:من غير|بدون) ما (?:تغير|تعدل|تلمس) (?:اي )?(?:حاجه|شيء|الكود|الملفات)|م(?:ا )?ا?ت(?:غير|عدل)ش (?:اي )?(?:حاجه|شيء|الكود)");
 export function pickPersona(agentId, { personas = [], readOnly = false } = {}) {
   const mine = personas.filter((p) => p.preferredAgent === agentId);
   const p = (readOnly ? mine[0] : mine.find((x) => !x.readonly)) || personas.find((x) => x.id === "implementer" && !x.readonly) || { id: "implementer", cliRunner: "claude" };
@@ -264,7 +300,7 @@ export function planRun(runId, { brainRoot = DEFAULT_BRAIN_ROOT, selectRouteFn =
     return { run: r, route, personaId: null, briefPath: null, ready: false };
   }
   const list = personas ?? readJson(path.join(brainRoot, "ops", "PERSONAS.json"), { personas: [] }).personas ?? [];
-  const { personaId } = pickPersona(route.selectedAgent, { personas: list, readOnly: READ_ONLY_GOAL_RE.test(goal) });
+  const { personaId } = pickPersona(route.selectedAgent, { personas: list, readOnly: READ_ONLY_GOAL_RE.test(goal) || READ_ONLY_AR_RE.test(plainAr(goal)) });
   transition(runId, "PLAN", { agent: route.selectedAgent, personaId }, { brainRoot });
   annotateRun(runId, { routeReason: routeReasonOf(capability, route) }, { brainRoot });
   const tier = route.selectedAgent === "claude-code" ? (/\b(search|find|grep|triage|list)\b/i.test(goal) ? "haiku" : "sonnet") : "n/a";

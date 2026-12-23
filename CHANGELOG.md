@@ -2,6 +2,15 @@
 
 Mizan follows [semantic versioning](https://semver.org). Versions before 1.6.0 are described in the [GitHub releases](https://github.com/csa7mdm/mizan/releases).
 
+## Unreleased
+
+### Fixed
+- The approval gate stops Arabic requests to publish, send, push, merge, deploy, delete or pay. Before this, it only read English words
+- The task picker and the read-only check understand Arabic
+
+### Known limits
+- The Arabic check is a word list. It can miss a new phrasing, and it can stop a harmless question that names one of these actions
+
 ## 1.7.0 (2026-12-22)
 
 One local work log for Claude Code, Codex and Antigravity. See the [release notes](docs/releases/v1.7.0.md).
