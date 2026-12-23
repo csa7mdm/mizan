@@ -48,7 +48,7 @@ mizan connect
 npx mizan-os@latest start
 
 # Hardened, non-root Alpine container
-docker run -d -p 127.0.0.1:4321:4321 -v mizan-data:/data ghcr.io/csa7mdm/mizan:1.7.1
+docker run -d -p 127.0.0.1:4321:4321 -v mizan-data:/data ghcr.io/csa7mdm/mizan:1.7.2
 ```
 
 ```bash

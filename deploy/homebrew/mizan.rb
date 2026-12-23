@@ -1,8 +1,8 @@
 class Mizan < Formula
   desc "Local-first headless AI control plane, SQLite FTS5 MCP hub & daemon"
   homepage "https://github.com/csa7mdm/mizan"
-  url "https://registry.npmjs.org/mizan-os/-/mizan-os-1.7.1.tgz"
-  sha256 "0f61c52234c09757c141c5192198df8cc827985f04837bc785ac3cf57f281661"
+  url "https://registry.npmjs.org/mizan-os/-/mizan-os-1.7.2.tgz"
+  sha256 "da0770474256726cbb1bf0082f4cac500c870db010e63463a9d62a3d022d05c5"
   license "MIT"
 
   depends_on "node"
