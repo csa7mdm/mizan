@@ -49,7 +49,7 @@ function resolveBrainEnv(extra = {}) {
     const cwdOps = path.join(process.cwd(), "ops");
     if (fs.existsSync(path.join(claudeBrain, "ops"))) {
       env.BRAIN_ROOT = claudeBrain;
-    } else if (!["log", "connect", "mcp"].includes(cmd) && fs.existsSync(cwdOps)) { // these three run from any project, which may have its own ops/
+    } else if (!["log", "connect", "mcp", "plan", "dag"].includes(cmd) && fs.existsSync(cwdOps)) { // these run from any project, which may have its own ops/
       env.BRAIN_ROOT = process.cwd();
     } else {
       const homeState = path.join(os.homedir(), ".mizan");
@@ -147,26 +147,32 @@ if (cmd === "start") {
   process.exit(runNode("ops/extract.mjs", mapped));
 } else if (cmd === "plan" || cmd === "dag") {
   const dagCrate = path.join(ROOT, "crates", "mizan-dag");
-  const binName = process.platform === "win32" ? "mizan-dag.exe" : "mizan-dag";
-  const dagBin = path.join(dagCrate, "target", "release", binName);
-  if (!fs.existsSync(dagBin)) {
-    const build = spawnSync("cargo", ["build", "--release", "--manifest-path", path.join(dagCrate, "Cargo.toml")], {
-      stdio: "inherit",
-      cwd: ROOT,
-      env: resolveBrainEnv(),
-    });
-    if ((build.status ?? 1) !== 0) process.exit(build.status ?? 1);
+  if (!rest.length || rest.includes("--help") || rest.includes("-h")) {
+    console.log("Usage: mizan plan <tasks.json> [--runs 5000] [--prefix 3000] [--paid-factor 1.0] [--log <file>]\nThe planner is Rust source, built on first use. It needs cargo: https://rustup.rs");
+    process.exit(rest.length ? 0 : 2);
   }
-  const callerCwd = process.cwd();
-  const mapped = [...rest];
-  if (mapped[0] && !mapped[0].startsWith("-") && !path.isAbsolute(mapped[0])) {
-    mapped[0] = path.resolve(callerCwd, mapped[0]);
+  // Build in the data folder: an installed package folder can be read-only and is replaced on update.
+  const env = resolveBrainEnv();
+  const data = env.BRAIN_ROOT || ROOT;
+  const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  const target = path.join(data, ".mizan", `dag-${version}`);
+  // Cargo skips the work when nothing changed. Run from the crate so a project's own .cargo/config.toml is not used.
+  const build = spawnSync("cargo", ["build", "--release", "--locked", "--quiet", "--target-dir", target], { stdio: ["ignore", "inherit", "inherit"], cwd: dagCrate, env });
+  if (build.error) {
+    console.error(fs.existsSync(dagCrate)
+      ? "[mizan plan] This command needs Rust. Install it from https://rustup.rs and run it again."
+      : `[mizan plan] The planner source is missing from ${dagCrate}. The Docker image does not include it.`);
+    process.exit(1);
   }
-  if (!mapped.includes("--log")) {
-    mapped.push("--log", path.join(ROOT, "benchmarks", "dag-telemetry.jsonl"));
+  if (build.status !== 0) process.exit(build.status ?? 1);
+  const args = [...rest];
+  if (!args.includes("--log")) {
+    fs.mkdirSync(path.join(data, "benchmarks"), { recursive: true });
+    args.push("--log", path.join(data, "benchmarks", "dag-telemetry.jsonl"));
   }
-  const res = spawnSync(dagBin, mapped, { stdio: "inherit", cwd: ROOT, env: resolveBrainEnv() });
-  process.exit(res.status ?? 0);
+  const res = spawnSync(path.join(target, "release", process.platform === "win32" ? "mizan-dag.exe" : "mizan-dag"), args, { stdio: "inherit", env });
+  if (res.error) console.error(`[mizan plan] Could not start the planner: ${res.error.message}`);
+  process.exit(res.status ?? 1);
 } else if (cmd === "verify") {
   const started = Date.now();
   const callerCwd = process.cwd();
@@ -286,6 +292,7 @@ if (cmd === "start") {
     "ops/daemon.test.mjs",
     "ops/agent-log.test.mjs",
     "ops/work-log.test.mjs",
+    "ops/plan.test.mjs",
     "ops/agent-discovery.test.mjs",
     "ops/connect-tools.test.mjs",
     "ops/settings-write.test.mjs",
@@ -354,7 +361,7 @@ if (cmd === "start") {
       "  mizan prepare <repo>       Generate .mizan/toolbox.json with domains, MCPs & agent packs\n" +
       "  mizan storage [status|audit|plan] <path>  Zero-token local Rust storage audit & cleanup planner\n" +
       "  mizan extract [status|clean|chunk|align]  Zero-token local Rust grounding, chunking & alignment\n" +
-      "  mizan plan <tasks.json> [--runs 5000]     Zero-token Rust DAG scheduler, lock simulator & honesty gate\n" +
+      "  mizan plan <tasks.json> [--runs 5000]     Which tasks can run in parallel without touching the same file (needs Rust)\n" +
       "  mizan install-pack <repo> <pack>  Install a modular agent pack (e.g. product-vibe-engineer)\n" +
       "  mizan test                 Run all isolated selftests\n"
   );
