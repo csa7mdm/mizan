@@ -1,7 +1,7 @@
 name: mizan
 services:
   mizan:
-    image: ghcr.io/csa7mdm/mizan:1.7.1
+    image: ghcr.io/csa7mdm/mizan:1.7.2
     container_name: mizan
     restart: unless-stopped
     ports:
