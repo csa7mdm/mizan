@@ -8,6 +8,8 @@
   <p>
     <a href="https://github.com/csa7mdm/mizan/actions/workflows/ci.yml"><img src="https://github.com/csa7mdm/mizan/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://www.npmjs.com/package/mizan-os"><img src="https://img.shields.io/npm/v/mizan-os?style=flat-square&color=cb3837&logo=npm&logoColor=white" alt="npm" /></a>
+    <a href="https://www.npmjs.com/package/mizan-os"><img src="https://img.shields.io/npm/dm/mizan-os?style=flat-square&color=0f766e&label=downloads" alt="npm monthly downloads" /></a>
+    <a href="https://github.com/csa7mdm/mizan/stargazers"><img src="https://img.shields.io/github/stars/csa7mdm/mizan?style=flat-square&color=eab308&logo=github" alt="GitHub stars" /></a>
     <a href="https://scorecard.dev/viewer/?uri=github.com/csa7mdm/mizan"><img src="https://api.scorecard.dev/projects/github.com/csa7mdm/mizan/badge" alt="OpenSSF Scorecard" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT license" /></a>
     <a href="https://glama.ai/mcp/servers/csa7mdm/mizan"><img src="https://glama.ai/mcp/servers/csa7mdm/mizan/badges/score.svg" alt="Glama MCP score" height="20" /></a>
@@ -33,6 +35,8 @@ Needs [Node.js 24](https://nodejs.org) or newer.
 npm install -g mizan-os
 mizan connect
 ```
+
+> **Using Mizan across your agents?** If `mizan log work` saved you a debugging loop, a [GitHub star](https://github.com/csa7mdm/mizan/stargazers) helps other multi-agent developers find it (and [open an issue](https://github.com/csa7mdm/mizan/issues/new) if an agent hook misses an event).
 
 `mizan connect` lists the agents on your machine and asks which to connect. It shows each change first and keeps a dated backup of every file it edits. Codex then asks you to approve the new hook: type `/hooks` in its terminal, or open Settings > Hooks in the app.
 
