@@ -2,10 +2,16 @@
 
 Mizan follows [semantic versioning](https://semver.org). Versions before 1.6.0 are described in the [GitHub releases](https://github.com/csa7mdm/mizan/releases).
 
-## Unreleased
+## 1.7.2 (2026-12-23)
+
+`mizan plan` works from npm. See the [release notes](docs/releases/v1.7.2.md).
 
 ### Fixed
 - `mizan plan` works from the npm package. The planner's source was missing from it. The command needs Rust, builds on first use, and keeps its files in Mizan's data folder
+- `mizan qa` no longer reports two failures for files that are not in the public version
+
+### Removed
+- `mizan performance` and its skill file. The script behind them was never in the public version, so the command always failed. Use `mizan plan`
 
 ## 1.7.1 (2026-12-23)
 

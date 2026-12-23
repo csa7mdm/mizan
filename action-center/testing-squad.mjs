@@ -166,8 +166,6 @@ function runSubsystemChecks() {
     ["mizan-update", process.execPath, ["ops/mizan-update.mjs", "--selftest"]],
     ["lint-hygiene", process.execPath, ["ops/lint-hygiene.mjs", "--selftest"]],
     ["viz-render", process.execPath, ["ops/viz-render.mjs", "--selftest"]],
-    ["performance-sim", process.platform === "win32" ? "python" : "python3", ["ops/performance-sim.py", "--selftest"]],
-    ["map-eval", process.platform === "win32" ? "python" : "python3", ["ops/map-eval.py"]],
   ];
   for (const [id, exe, args] of cmds) {
     const t0 = Date.now();

@@ -247,21 +247,6 @@ if (cmd === "start") {
   process.exit(runNode("ops/disk-guard.mjs", rest));
 } else if (cmd === "guard") {
   process.exit(runNode("ops/action-guard.mjs", rest));
-} else if (cmd === "performance") {
-  const pyBin = process.platform === "win32" ? "python" : "python3";
-  const mapped = [...rest];
-  const callerCwd = process.cwd();
-  for (let i = 0; i < mapped.length; i++) {
-    if (mapped[i] === "--tasks" && mapped[i + 1] && !path.isAbsolute(mapped[i + 1])) {
-      mapped[i + 1] = path.resolve(callerCwd, mapped[i + 1]);
-    }
-  }
-  const pyRes = spawnSync(pyBin, [path.join(ROOT, "ops", "performance-sim.py"), ...mapped], {
-    stdio: "inherit",
-    cwd: ROOT,
-    env: resolveBrainEnv(),
-  });
-  process.exit(pyRes.status ?? 1);
 } else if (cmd === "persona") {
   process.exit(runNode("ops/persona-factory.mjs", rest));
 } else if (cmd === "test") {
@@ -317,12 +302,6 @@ if (cmd === "start") {
     const pyRes = spawnSync(pyBin, [setupCheck, "selftest"], { stdio: "inherit", cwd: ROOT, env: resolveBrainEnv() });
     if ((pyRes.status ?? 1) !== 0) process.exit(pyRes.status ?? 1);
   }
-  const perfSim = path.join(ROOT, "ops", "performance-sim.py");
-  if (fs.existsSync(perfSim)) {
-    const pyBin = process.platform === "win32" ? "python" : "python3";
-    const pRes = spawnSync(pyBin, [perfSim, "--selftest"], { stdio: "inherit", cwd: ROOT, env: resolveBrainEnv() });
-    if ((pRes.status ?? 1) !== 0) process.exit(pRes.status ?? 1);
-  }
   const secretsTest = path.join(ROOT, "ops", "secrets-selftest.ps1");
   if (process.platform === "win32" && fs.existsSync(secretsTest)) {
     const psRes = spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", secretsTest], {
@@ -350,7 +329,6 @@ if (cmd === "start") {
       "  mizan qa [--report <file>] [--json] Run isolated 6-pillar Testing Squad (Playwright E2E, RTL, WCAG, Stress, OWASP Fuzz)\n" +
       "  mizan doctor [--json]      Run environment/health checks (JSON with --json for CI)\n" +
       "  mizan daemon <render|install|uninstall|status> Manage headless OS service (systemd/launchd/schtasks)\n" +
-      "  mizan performance [--tasks dag.json] Run 0-token Rust mizan-dag + 0/1 Knapsack Diamond planner\n" +
       "  mizan sync-feed [--source] Sync Ed25519-signed community lessons into knowledge/community/\n" +
       "  mizan distill [flags]      Run Fail-Closed Privacy Distiller (--preview/--sign/--verify/--scan-md)\n" +
       "  mizan breaker [flags]      Hard Circuit Breaker (--record-failure/--reset/--status)\n" +
