@@ -2,7 +2,9 @@
 
 Mizan follows [semantic versioning](https://semver.org). Versions before 1.6.0 are described in the [GitHub releases](https://github.com/csa7mdm/mizan/releases).
 
-## Unreleased
+## 1.7.1 (2026-12-23)
+
+The approval gate now reads Arabic. See the [release notes](docs/releases/v1.7.1.md).
 
 ### Fixed
 - The approval gate stops Arabic requests to publish, send, push, merge, deploy, delete or pay. Before this, it only read English words
