@@ -24,3 +24,4 @@ ops/VERIFICATION-RECEIPTS.json
 ops/.mizan-ed25519*
 knowledge/community/
 node_modules/
+crates/*/target/

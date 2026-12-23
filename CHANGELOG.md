@@ -2,6 +2,11 @@
 
 Mizan follows [semantic versioning](https://semver.org). Versions before 1.6.0 are described in the [GitHub releases](https://github.com/csa7mdm/mizan/releases).
 
+## Unreleased
+
+### Fixed
+- `mizan plan` works from the npm package. The planner's source was missing from it. The command needs Rust, builds on first use, and keeps its files in Mizan's data folder
+
 ## 1.7.1 (2026-12-23)
 
 The approval gate now reads Arabic. See the [release notes](docs/releases/v1.7.1.md).
