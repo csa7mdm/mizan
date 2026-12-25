@@ -320,7 +320,7 @@ if (cmd === "start") {
       "  mizan mcp                  Run zero-dep stdio SQLite FTS5 Hub MCP server\n" +
       "  mizan connect              List the agents on this machine and choose which to connect\n" +
       "  mizan connect --agents claude,codex,antigravity --hooks [--dry-run]  Same, without the questions\n" +
-      "  mizan log work [--project NAME]  What each agent did, problems first\n" +
+      "  mizan log work [--project NAME] [--json]  What each agent did, problems first (JSON with --json for scripts)\n" +
       "  mizan log verify           Check that no sealed log line was changed\n" +
       "  mizan init <repo> [--force] Scaffold ops/, _scratch/, _archive/ & .gitignore block\n" +
       "  mizan sync <repo>          Idempotently sync <!-- MIZAN:START/END --> in AGENTS.md & CLAUDE.md\n" +

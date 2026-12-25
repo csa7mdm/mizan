@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -71,4 +72,17 @@ test("the readable view: problems first, grouped by project, trials and empty se
   assert.match(text, /^NEEDS A LOOK\n  ! Shop, Codex, .*the last check failed\n\nBlog\n.*stopped, no finish seen/);
   assert.match(text, /1 file changed  \|  check: failed/); assert.match(text, /2 empty or temporary-folder sessions hidden/); assert.ok(!text.includes("trial"));
   assert.ok(text.split("\n").every((l) => l.length <= 80)); assert.match(show({ all: true }), /trial/); assert.ok(!show({ project: "blog" }).includes("Shop")); assert.match(show({ limit: 1 }), /1 older/);
+});
+
+test("mizan log work --json prints valid JSON and obeys --project and --limit", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mizan-work-")); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const row = (n, session, project, x) => ({ ts: at(n), session, project, agent: "codex", owner: "me", ...x });
+  fs.mkdirSync(path.join(root, "ops"));
+  fs.writeFileSync(path.join(root, "ops", "WORK-LOG.jsonl"), [row(1, "a", "Shop", { action: "task", request: "fix login" }), row(2, "a", "Shop", { action: "check", check: { result: "failed" } }), row(3, "b", "Blog", { action: "task", request: "write" })].map((r) => JSON.stringify(r) + "\n").join(""));
+  const cli = fileURLToPath(new URL("../bin/mizan.mjs", import.meta.url)), env = { ...process.env, BRAIN_ROOT: root, MIZAN_BRAIN_ROOT: root, BRAIN_CONNECT_HOME: root };
+  const work = (...a) => { const r = spawnSync(process.execPath, [cli, "log", "work", "--json", ...a], { cwd: root, env, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };
+  assert.deepEqual(work().map((s) => s.project), ["Blog", "Shop"]);
+  const [shop, ...rest] = work("--project", "shop");
+  assert.equal(rest.length, 0); assert.equal(shop.session, "a"); assert.equal(shop.request, "fix login"); assert.equal(shop.check, "failed");
+  assert.equal(work("--limit", "1").length, 1); assert.deepEqual(work("--project", "none"), []);
 });

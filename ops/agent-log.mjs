@@ -268,9 +268,9 @@ async function cli([cmd = "show", ...args]) {
     } else if (cmd === "work") {
       await importLogs();
       log.ingest();
-      const sessions = summarize(log.show({ limit: 20000, stream: "WORK-LOG" }).map((r) => parse(r.body))), limit = Number(opt("limit")) || 15;
-      if (args.includes("--json")) print(sessions.slice(0, limit));
-      else console.log(formatWork(sessions, { limit, all: args.includes("--all"), project: opt("project"), width: Math.min(process.stdout.columns || 100, 120) }));
+      const sessions = summarize(log.show({ limit: 20000, stream: "WORK-LOG" }).map((r) => parse(r.body))), limit = Number(opt("limit")) || 15, project = opt("project") || "";
+      if (args.includes("--json")) print(sessions.filter((s) => !project || s.project.toLowerCase() === project.toLowerCase()).slice(0, limit));
+      else console.log(formatWork(sessions, { limit, all: args.includes("--all"), project, width: Math.min(process.stdout.columns || 100, 120) }));
     } else if (cmd === "show") {
       const rows = log.show({ limit: Number(opt("limit")) || 30, device: opt("device"), stream: opt("stream") });
       if (args.includes("--json")) print(rows);

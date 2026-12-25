@@ -20,6 +20,7 @@ If Claude Code already runs Mizan's full `ops/session-hook.mjs` setup, `connect`
 | `mizan log work` | What needs a look, then the work grouped by project |
 | `mizan log work --project NAME` | One project only |
 | `mizan log work --all` | Also empty sessions and trials in the temporary folder |
+| `mizan log work --json` | One JSON object per session, newest first, also empty and trial sessions. Takes `--project` and `--limit` |
 | `mizan log verify` | Whether any sealed line was changed |
 | `mizan log show` | The raw lines |
 
