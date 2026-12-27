@@ -29,7 +29,7 @@ Mizan unifies **Claude Code**, **Codex CLI**, **Cursor**, **OpenCode**, and **An
 
 ## Deployment & Licensing
 - **Distribution:** `npm` (`mizan-os@1.4.0`), hardened non-root `node:24-alpine` Docker (`ghcr.io/csa7mdm/mizan:1.4.0`), and Cloudflare Tunnel HTTPS pairing (`mizan.maqam.dev`).
-- **License:** Dual-licensed under **PolyForm Noncommercial License 1.0.0** (free for personal, research, and noncommercial use) and **Commercial Enterprise License** (SSO/SAML, RBAC, team-shared hubs, air-gapped on-prem support).
+- **License:** The open core (local control plane, Hub MCP, guards, continuity and measurement tools) is **MIT**. Hosted team services and enterprise governance (SSO/SAML, RBAC, team-shared hubs, policy management, air-gapped on-prem support) are a separate **Commercial Enterprise License** `[Target]`.
 
 ## Contact
 - **Founder / Maintainer:** Ahmed Mustafa (Maqam)
