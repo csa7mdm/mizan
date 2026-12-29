@@ -45,9 +45,9 @@ Mizan's local-first architecture requires `$0/mo` server infrastructure for indi
 ---
 
 ## 5. Commercial Path (Open-Core Strategy)
-1. **Bottom-Up Adoption (PolyForm Noncommercial 1.0.0):** Free local-first distribution via `npm`, Docker (`node:24-alpine`), and GitHub for solo developers, academic labs, and noncommercial organizations.
+1. **Bottom-Up Adoption (MIT open-source core):** Free local-first distribution via `npm`, Docker (`node:24-alpine`), and GitHub under the MIT license (see `LICENSE`), for anyone, including commercial use.
 2. **B2B Architecture & Security Audits `[Target]`:** Paid hardening, multi-agent workflow optimization, and custom verification harness engagements via Maqam (`https://maqam.dev`).
-3. **Commercial Enterprise License `[Target]`:** Paid licensing for commercial teams requiring SSO/SAML/RBAC, team-shared Hub MCP stores, policy-as-code immutable audit trails, and air-gapped on-premises deployment (`README.md` Enterprise roadmap).
+3. **Mizan Cloud Commercial License `[Target]`:** Paid licensing for Mizan Cloud, the separate hosted enterprise edition, for teams requiring SSO/SAML/RBAC, team-shared Hub MCP stores, policy-as-code immutable audit trails, and air-gapped on-premises deployment (`README.md` Enterprise roadmap). The open-source core in this repository stays MIT.
 
 *(Note: Revenue, customer counts, and enterprise pipeline conversions are currently `$0` / unlaunched; all commercial tiers represent planned monetization paths.)*
 
