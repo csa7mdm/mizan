@@ -11,6 +11,7 @@
     <a href="https://www.npmjs.com/package/mizan-os"><img src="https://img.shields.io/npm/dm/mizan-os?style=flat-square&color=0f766e&label=downloads" alt="npm monthly downloads" /></a>
     <a href="https://github.com/csa7mdm/mizan/stargazers"><img src="https://img.shields.io/github/stars/csa7mdm/mizan?style=flat-square&color=eab308&logo=github" alt="GitHub stars" /></a>
     <a href="https://scorecard.dev/viewer/?uri=github.com/csa7mdm/mizan"><img src="https://api.scorecard.dev/projects/github.com/csa7mdm/mizan/badge" alt="OpenSSF Scorecard" /></a>
+    <a href="https://www.bestpractices.dev/projects/18978"><img src="https://www.bestpractices.dev/projects/18978/badge" alt="OpenSSF Best Practices" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT license" /></a>
     <a href="https://glama.ai/mcp/servers/csa7mdm/mizan"><img src="https://glama.ai/mcp/servers/csa7mdm/mizan/badges/score.svg" alt="Glama MCP score" height="20" /></a>
     <a href="https://www.tensorblock.co/mcp/servers/github-csa7mdm-mizan-64df7393"><img src="https://mcp-index.tensorblock.co/v1/servers/github-csa7mdm-mizan-64df7393/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
