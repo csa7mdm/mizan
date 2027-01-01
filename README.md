@@ -26,7 +26,9 @@
   </p>
 </div>
 
-**About 0.1 second per event** (median 97 ms, p95 109 ms, 40 runs on one Windows 11 PC). **The trade-off:** a line is protected from the moment Mizan seals it, not from the moment the agent writes it.
+**About 0.1 second per event** (median 97 ms, p95 109 ms, 40 runs on one Windows 11 PC) and **94% fixed prefix token reduction** (`50,644 -> 2,783` tokens across 5 agents). **The trade-off:** a line is protected from the moment Mizan seals it, not from the moment the agent writes it.
+
+> If Mizan saves you tokens or catches skipped checks, [star the repo on GitHub](https://github.com/csa7mdm/mizan/stargazers) or book a [5-Day AI Spend & Exposure Snapshot](https://maqam.dev/advisory.html).
 
 ## Install
 
